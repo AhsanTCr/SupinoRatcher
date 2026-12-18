@@ -23,6 +23,8 @@ val appVersionName = providers.environmentVariable("APP_VERSION_NAME")
     .orNull
     ?.takeIf { it.isNotBlank() }
     ?: versionProps.getProperty("VERSION_NAME")
+        ?.trim()
+        ?.takeIf { it.isNotBlank() && !it.contains("{{") && !it.contains("}}") }
     ?: "1.0.0"
 
 val githubRepoSlug = providers.environmentVariable("GITHUB_REPOSITORY")

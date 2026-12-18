@@ -72,6 +72,7 @@ fun OfflineBanner(
 fun AppTopBar(
     title: String,
     modifier: Modifier = Modifier,
+    navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     TopAppBar(
@@ -83,6 +84,7 @@ fun AppTopBar(
                 overflow = TextOverflow.Ellipsis
             )
         },
+        navigationIcon = navigationIcon,
         actions = actions,
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = MaterialTheme.colorScheme.surface,

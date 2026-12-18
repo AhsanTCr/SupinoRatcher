@@ -38,7 +38,7 @@ data class AppUpdateManagerState(
     val githubRepo: String = BuildConfig.GITHUB_REPO,
     val release: GitHubReleaseResult? = null,
     val storefrontUrl: String = defaultReleasesUrl(BuildConfig.GITHUB_REPO),
-    val forceUpdateEnabled: Boolean = true,
+    val forceUpdateEnabled: Boolean = false,
     val minRequiredVersion: String = "",
     val forceUpdateMessage: String = "A newer {{APP_NAME}} build is required to continue.",
     val updatesFeatureEnabled: Boolean = true,
@@ -175,8 +175,26 @@ object AppUpdateManager {
         val appContext = context.applicationContext
         val installedVer = readInstalledVersionName(appContext)
         val installedCode = readInstalledVersionCode(appContext)
-        val configuredRepo = BuildConfig.GITHUB_REPO
+        val configuredRepo = BuildConfig.GITHUB_REPO.trim()
         val fallbackReleasesUrl = defaultReleasesUrl(configuredRepo)
+
+        if (!configuredRepo.contains('/')) {
+            _state.update {
+                it.copy(
+                    stage = if (it.hasNewerRelease) AppUpdateStage.UPDATE_AVAILABLE else AppUpdateStage.IDLE,
+                    installedVersion = installedVer,
+                    installedVersionCode = installedCode,
+                    githubRepo = configuredRepo,
+                    storefrontUrl = fallbackReleasesUrl,
+                    statusMessage = null,
+                    errorMessage = if (force) "Updates are not configured for this build." else null,
+                    hasCheckedLaunch = true,
+                    lastCheckWasManual = force,
+                    showManualFeedback = force
+                )
+            }
+            return
+        }
 
         checkJob = scope.launch {
             try {
