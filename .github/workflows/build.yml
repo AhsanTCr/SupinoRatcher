@@ -25,11 +25,10 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 36 components
-        run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+      - name: Accept Android SDK Licenses & Install SDK 36
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
@@ -73,30 +72,44 @@ jobs:
       - name: Configure release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          LEGACY_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          LEGACY_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > /tmp/release-keystore.jks
-            echo "KEYSTORE_PATH=/tmp/release-keystore.jks" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=${SECRET_KEY_ALIAS}" >> "$GITHUB_ENV"
+          STORE_FILE="/tmp/release-keystore.jks"
+          STORE_PASS="${RELEASE_STORE_PASSWORD:-${LEGACY_STORE_PASSWORD:-app123456}}"
+          KEY_PASS="${RELEASE_KEY_PASSWORD:-${LEGACY_KEY_PASSWORD:-$STORE_PASS}}"
+          ALIAS_NAME="${SECRET_KEY_ALIAS:-releasekey}"
+
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$STORE_FILE"
+            echo "Decoded provided release keystore."
           else
-            ./gradlew ensureDebugKeystore --no-daemon
-            echo "KEYSTORE_PATH=${HOME}/.android/debug.keystore" >> "$GITHUB_ENV"
-            echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
-            echo "KEY_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
+            keytool -genkeypair -noprompt \
+              -keystore "$STORE_FILE" \
+              -storepass "$STORE_PASS" \
+              -alias "$ALIAS_NAME" \
+              -keypass "$KEY_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN={{APP_NAME}},O=Android,C=US"
+            echo "Auto-generated private release keystore."
           fi
+
+          echo "KEYSTORE_PATH=$STORE_FILE" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$ALIAS_NAME" >> "$GITHUB_ENV"
 
       - name: Build release APK
         run: ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Rename release APK
         run: |
-          APK_SOURCE="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)"
+          APK_SOURCE="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*unsigned*' | head -n 1)"
           APK_TARGET="app/build/outputs/apk/release/{{APP_NAME}}-v${APP_VERSION_NAME}-release.apk"
           cp "$APK_SOURCE" "$APK_TARGET"
 
@@ -108,6 +121,8 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "v${{ env.APP_VERSION_NAME }}"
