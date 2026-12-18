@@ -2,23 +2,45 @@ package {{PACKAGE_NAME}}.ui.navigation
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -29,6 +51,9 @@ import androidx.navigation.compose.rememberNavController
 import {{PACKAGE_NAME}}.BuildConfig
 import {{PACKAGE_NAME}}.ui.components.AppTopBar
 import {{PACKAGE_NAME}}.ui.components.OfflineBanner
+import {{PACKAGE_NAME}}.utils.CrashHandler
+import {{PACKAGE_NAME}}.utils.ThemeManager
+import {{PACKAGE_NAME}}.utils.copyToClipboard
 import {{PACKAGE_NAME}}.utils.rememberIsOnline
 
 private const val NAV_STYLE = "{{NAV_STYLE}}"
@@ -159,25 +184,121 @@ fun ExploreScreen(modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val currentThemeMode by ThemeManager.themeMode.collectAsState()
+    var lastCrashLog by remember { mutableStateOf(CrashHandler.getLastCrashLog(context)) }
+    var showCrashDialog by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineMedium,
+            text = "Appearance",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
             color = MaterialTheme.colorScheme.onBackground
         )
+
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            ThemeManager.ALL_MODES.forEachIndexed { index, mode ->
+                SegmentedButton(
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = ThemeManager.ALL_MODES.size
+                    ),
+                    selected = currentThemeMode == mode,
+                    onClick = { ThemeManager.setThemeMode(context, mode) },
+                    label = { Text(text = ThemeManager.labelForMode(mode)) }
+                )
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        if (!lastCrashLog.isNullOrBlank()) {
+            TextButton(
+                onClick = { showCrashDialog = true },
+                modifier = Modifier.align(Alignment.Start)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BugReport,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(end = 8.dp)
+                )
+                Text(
+                    text = "View Last Crash Log",
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
         Text(
-            text = "v${BuildConfig.VERSION_NAME}",
+            text = "{{APP_NAME}} v${BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 8.dp)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    if (showCrashDialog && !lastCrashLog.isNullOrBlank()) {
+        val logText = lastCrashLog.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showCrashDialog = false },
+            title = { Text(text = "Last Crash Log") },
+            text = {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                ) {
+                    Text(
+                        text = logText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp)
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        CrashHandler.clearLastCrashLog(context)
+                        lastCrashLog = null
+                        showCrashDialog = false
+                    }
+                ) {
+                    Text(text = "Clear")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        context.copyToClipboard(
+                            label = "Crash Log",
+                            text = logText,
+                            toastMessage = "Crash log copied"
+                        )
+                    }
+                ) {
+                    Text(text = "Copy")
+                }
+            }
         )
     }
 }

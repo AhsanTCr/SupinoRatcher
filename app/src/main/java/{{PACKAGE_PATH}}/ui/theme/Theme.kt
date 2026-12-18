@@ -5,7 +5,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import {{PACKAGE_NAME}}.utils.ThemeManager
 
 private val PrimaryColor = parseHexColor("{{PRIMARY_COLOR_HEX}}", Color(0xFF6750A4))
 private val AccentColor = parseHexColor("{{ACCENT_COLOR_HEX}}", Color(0xFF625B71))
@@ -24,7 +28,7 @@ private val DarkColorScheme = darkColorScheme(
 
 @Composable
 fun AppTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = resolveIsDarkTheme(),
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
@@ -32,6 +36,17 @@ fun AppTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         content = content
+    )
+}
+
+@Composable
+private fun resolveIsDarkTheme(): Boolean {
+    val context = LocalContext.current
+    ThemeManager.init(context)
+    val themeMode by ThemeManager.themeMode.collectAsState()
+    return ThemeManager.isDarkTheme(
+        mode = themeMode,
+        systemInDarkTheme = isSystemInDarkTheme()
     )
 }
 
