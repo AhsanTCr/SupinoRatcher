@@ -56,6 +56,74 @@ fun Context.copyToClipboard(
     }
 }
 
+/**
+ * Safely opens an external app/scheme URI (e.g. tel:, mailto:, whatsapp:, tg:, intent:)
+ * via [Intent.ACTION_VIEW] or intent URI parsing without crashing on unknown schemes.
+ */
+fun Context.openExternalUriSafely(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isBlank()) return false
+    return try {
+        val intent = if (trimmed.startsWith("intent:", ignoreCase = true)) {
+            val parsed = Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME)
+            parsed.addCategory(Intent.CATEGORY_BROWSABLE)
+            parsed.component = null
+            parsed.selector = null
+            val resolved = packageManager.resolveActivity(parsed, 0)
+            if (resolved != null) {
+                parsed
+            } else {
+                val fallback = parsed.getStringExtra("browser_fallback_url")
+                if (!fallback.isNullOrBlank()) {
+                    Intent(Intent.ACTION_VIEW, Uri.parse(fallback)).apply {
+                        addCategory(Intent.CATEGORY_BROWSABLE)
+                    }
+                } else {
+                    return false
+                }
+            }
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+        }
+        if (this !is Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+        true
+    } catch (_: Exception) {
+        Toast.makeText(this, "No app found to handle this link.", Toast.LENGTH_SHORT).show()
+        false
+    }
+}
+
+/**
+ * Opens the Android system share sheet with [text].
+ */
+fun Context.shareText(
+    text: String,
+    title: String = "Share"
+): Boolean {
+    if (text.isBlank()) return false
+    return try {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val chooser = Intent.createChooser(sendIntent, title).apply {
+            if (this@shareText !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        startActivity(chooser)
+        true
+    } catch (_: Exception) {
+        Toast.makeText(this, "Unable to open share sheet.", Toast.LENGTH_SHORT).show()
+        false
+    }
+}
+
 private fun sanitizeWebUrl(rawUrl: String): String? {
     val trimmed = rawUrl.trim()
     if (trimmed.isBlank()) return null
