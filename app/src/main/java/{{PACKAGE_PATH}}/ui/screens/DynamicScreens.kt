@@ -4,11 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -29,25 +25,14 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,16 +46,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import {{PACKAGE_NAME}}.BuildConfig
-import {{PACKAGE_NAME}}.updater.AppUpdateManager
-import {{PACKAGE_NAME}}.updater.AppUpdateStage
-import {{PACKAGE_NAME}}.utils.CrashHandler
+import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
+import {{PACKAGE_NAME}}.utils.AppFeatureConfig
 import {{PACKAGE_NAME}}.utils.LocalStore
 import {{PACKAGE_NAME}}.utils.NoteItem
 import {{PACKAGE_NAME}}.utils.ThemeManager
@@ -134,12 +117,9 @@ fun DashboardScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Hero card
-        ElevatedCard(
+        ThemedSurfaceCard(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.elevatedCardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer
-            )
+            containerColor = MaterialTheme.colorScheme.primaryContainer
         ) {
             Column(
                 modifier = Modifier
@@ -213,10 +193,9 @@ private fun StatActionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    ElevatedCard(
+    ThemedSurfaceCard(
         onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp)
+        modifier = modifier
     ) {
         Column(
             modifier = Modifier
@@ -283,28 +262,30 @@ fun NotesListScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = draftText,
-                onValueChange = { draftText = it },
-                placeholder = { Text(text = "Add a note or task...") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { addNote() }),
-                modifier = Modifier.weight(1f)
-            )
-            FilledIconButton(
-                onClick = { addNote() },
-                enabled = draftText.isNotBlank()
+        if (AppFeatureConfig.ALLOW_USER_ADD_ITEMS) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Add item"
+                OutlinedTextField(
+                    value = draftText,
+                    onValueChange = { draftText = it },
+                    placeholder = { Text(text = "Add a note or task...") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { addNote() }),
+                    modifier = Modifier.weight(1f)
                 )
+                FilledIconButton(
+                    onClick = { addNote() },
+                    enabled = draftText.isNotBlank()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add item"
+                    )
+                }
             }
         }
 
@@ -343,7 +324,11 @@ fun NotesListScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Add items above to save them locally.",
+                    text = if (AppFeatureConfig.ALLOW_USER_ADD_ITEMS) {
+                        "Add items above to save them locally."
+                    } else {
+                        "No saved notes to display."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp)
@@ -358,9 +343,8 @@ fun NotesListScreen(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(notes, key = { it.id }) { note ->
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
+                    ThemedSurfaceCard(
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
@@ -440,29 +424,31 @@ fun GalleryCardsScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = { Text(text = "Search cards...") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null
-                )
-            },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Clear search"
-                        )
+        if (AppFeatureConfig.SHOW_SEARCH_BAR) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text(text = "Search cards...") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null
+                    )
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search"
+                            )
+                        }
                     }
-                }
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
 
         if (filtered.isEmpty()) {
             Column(
@@ -487,9 +473,8 @@ fun GalleryCardsScreen(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(filtered, key = { it.id }) { card ->
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp)
+                    ThemedSurfaceCard(
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier
@@ -583,236 +568,3 @@ private fun defaultGalleryItems(): List<GalleryCardItem> = listOf(
         category = "Releases"
     )
 )
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SettingsScreen(
-    enableUpdater: Boolean = true,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val currentThemeMode by ThemeManager.themeMode.collectAsState()
-    val updateState by AppUpdateManager.state.collectAsState()
-    var lastCrashLog by remember { mutableStateOf(CrashHandler.getLastCrashLog(context)) }
-    var showCrashDialog by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // App Info card
-        ElevatedCard(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "{{APP_NAME}}",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // Theme Switcher
-        Text(
-            text = "Appearance",
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onBackground
-        )
-
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            ThemeManager.ALL_MODES.forEachIndexed { index, mode ->
-                SegmentedButton(
-                    shape = SegmentedButtonDefaults.itemShape(
-                        index = index,
-                        count = ThemeManager.ALL_MODES.size
-                    ),
-                    selected = currentThemeMode == mode,
-                    onClick = { ThemeManager.setThemeMode(context, mode) },
-                    label = { Text(text = ThemeManager.labelForMode(mode)) }
-                )
-            }
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        // Share App
-        OutlinedButton(
-            onClick = {
-                val repoSlug = BuildConfig.GITHUB_REPO.trim()
-                val shareBody = if (repoSlug.contains('/')) {
-                    "Check out {{APP_NAME}} v${BuildConfig.VERSION_NAME}: https://github.com/$repoSlug/releases/latest"
-                } else {
-                    "Check out {{APP_NAME}} v${BuildConfig.VERSION_NAME}!"
-                }
-                context.shareText(text = shareBody, title = "Share {{APP_NAME}}")
-            }
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Share,
-                contentDescription = null,
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .size(18.dp)
-            )
-            Text(text = "Share App")
-        }
-
-        // Updates
-        if (enableUpdater) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Text(
-                text = "Updates",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onBackground
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { AppUpdateManager.checkForUpdates(context, force = true) },
-                    enabled = updateState.stage != AppUpdateStage.CHECKING
-                ) {
-                    if (updateState.stage == AppUpdateStage.CHECKING) {
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .size(18.dp)
-                        )
-                    }
-                    Text(
-                        text = if (updateState.stage == AppUpdateStage.CHECKING) {
-                            "Checking..."
-                        } else {
-                            "Check for Updates"
-                        }
-                    )
-                }
-
-                if (updateState.hasNewerRelease) {
-                    TextButton(onClick = { AppUpdateManager.openUpdateDialog() }) {
-                        Text(text = "View Update")
-                    }
-                }
-            }
-
-            if (updateState.showManualFeedback) {
-                val feedbackText = updateState.errorMessage ?: updateState.statusMessage
-                if (!feedbackText.isNullOrBlank()) {
-                    Text(
-                        text = feedbackText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (!updateState.errorMessage.isNullOrBlank()) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
-        }
-
-        // Crash log viewer (only visible if a crash log exists)
-        if (!lastCrashLog.isNullOrBlank()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            TextButton(
-                onClick = { showCrashDialog = true },
-                modifier = Modifier.align(Alignment.Start)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.BugReport,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(end = 8.dp)
-                )
-                Text(
-                    text = "View Last Crash Log",
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-    }
-
-    if (showCrashDialog && !lastCrashLog.isNullOrBlank()) {
-        val logText = lastCrashLog.orEmpty()
-        AlertDialog(
-            onDismissRequest = { showCrashDialog = false },
-            title = { Text(text = "Last Crash Log") },
-            text = {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                ) {
-                    Text(
-                        text = logText,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp)
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        CrashHandler.clearLastCrashLog(context)
-                        lastCrashLog = null
-                        showCrashDialog = false
-                    }
-                ) {
-                    Text(text = "Clear")
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        context.copyToClipboard(
-                            label = "Crash Log",
-                            text = logText,
-                            toastMessage = "Crash log copied"
-                        )
-                    }
-                ) {
-                    Text(text = "Copy")
-                }
-            }
-        )
-    }
-}

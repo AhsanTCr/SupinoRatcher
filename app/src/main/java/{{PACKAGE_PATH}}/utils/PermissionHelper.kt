@@ -15,11 +15,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +39,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
 
 /**
  * Reusable Compose gate that checks a runtime Android permission, shows a Material 3
@@ -95,11 +94,10 @@ fun RequestPermissionGate(
         ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
     val permanentlyDenied = hasRequestedOnce && !showRationale
 
-    ElevatedCard(
+    ThemedSurfaceCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
-        shape = RoundedCornerShape(20.dp)
+            .padding(16.dp)
     ) {
         Column(
             modifier = Modifier

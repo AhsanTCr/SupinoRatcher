@@ -5,14 +5,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import {{PACKAGE_NAME}}.utils.AppFeatureConfig
 import {{PACKAGE_NAME}}.utils.ThemeManager
+import {{PACKAGE_NAME}}.utils.UiSkin
 
-private val PrimaryColor = parseHexColor("{{PRIMARY_COLOR_HEX}}", Color(0xFF6750A4))
-private val AccentColor = parseHexColor("{{ACCENT_COLOR_HEX}}", Color(0xFF625B71))
+private val PrimaryColor = AppFeatureConfig.parseHexColor("{{PRIMARY_COLOR_HEX}}", Color(0xFF6750A4))
+private val AccentColor = AppFeatureConfig.parseHexColor("{{ACCENT_COLOR_HEX}}", Color(0xFF625B71))
 
 private val LightColorScheme = lightColorScheme(
     primary = PrimaryColor,
@@ -26,6 +30,8 @@ private val DarkColorScheme = darkColorScheme(
     tertiary = AccentColor
 )
 
+val LocalUiSkin = staticCompositionLocalOf<UiSkin> { AppFeatureConfig.UI_SKIN }
+
 @Composable
 fun AppTheme(
     darkTheme: Boolean = resolveIsDarkTheme(),
@@ -33,10 +39,13 @@ fun AppTheme(
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content
-    )
+    CompositionLocalProvider(LocalUiSkin provides AppFeatureConfig.UI_SKIN) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = AppTypography,
+            content = content
+        )
+    }
 }
 
 @Composable
@@ -48,18 +57,4 @@ private fun resolveIsDarkTheme(): Boolean {
         mode = themeMode,
         systemInDarkTheme = isSystemInDarkTheme()
     )
-}
-
-private fun parseHexColor(rawHex: String, fallback: Color): Color {
-    val cleaned = rawHex.trim()
-        .removePrefix("#")
-        .removePrefix("0x")
-        .removePrefix("0X")
-    return runCatching {
-        when (cleaned.length) {
-            6 -> Color(("FF$cleaned").toLong(16))
-            8 -> Color(cleaned.toLong(16))
-            else -> fallback
-        }
-    }.getOrDefault(fallback)
 }

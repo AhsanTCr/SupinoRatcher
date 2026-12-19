@@ -11,6 +11,7 @@ import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,18 +24,25 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -55,17 +63,55 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import {{PACKAGE_NAME}}.utils.AppFeatureConfig
 import {{PACKAGE_NAME}}.utils.openExternalUriSafely
+import {{PACKAGE_NAME}}.utils.openUrlSafely
+import java.io.ByteArrayInputStream
+import java.util.Locale
 
 private const val MOBILE_CHROME_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private val IN_APP_SCHEMES = setOf("http", "https", "about", "data", "blob")
 
+// Standard curated ad-serving hosts (keeps logins, CDNs, and video players intact).
+private val STANDARD_AD_HOSTS = setOf(
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "ads.pubmatic.com",
+    "adnxs.com",
+    "rubiconproject.com",
+    "criteo.com",
+    "criteo.net",
+    "taboola.com",
+    "outbrain.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "adsterra.com",
+    "highperformanceformat.com",
+    "exoclick.com",
+    "mgid.com",
+    "revcontent.com",
+    "unityads.unity3d.com",
+    "applovin.com"
+)
+
+private fun isAdHost(host: String): Boolean {
+    val normalized = host.trim().lowercase(Locale.ROOT)
+    if (normalized.isEmpty()) return false
+    return STANDARD_AD_HOSTS.any { adDomain ->
+        normalized == adDomain || normalized.endsWith(".$adDomain")
+    }
+}
+
 /**
- * Production-ready Compose WebView with cleartext & mixed-content support, external scheme
- * handoff (tel:, mailto:, whatsapp:, tg:, intent:), smooth top progress bar, fullscreen video
- * support, pull-to-refresh, and BackHandler browser history navigation.
+ * Production-ready Compose WebView driven by [AppFeatureConfig]:
+ * - ENABLE_AD_BLOCKER (standard ad hosts only)
+ * - ENABLE_PULL_REFRESH (pull-to-refresh gesture)
+ * - SHOW_WEB_CONTROLS (Back / Forward / Reload / Open in Browser bar)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -73,7 +119,10 @@ private val IN_APP_SCHEMES = setOf("http", "https", "about", "data", "blob")
 @Composable
 fun SmartWebView(
     url: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showControls: Boolean = AppFeatureConfig.SHOW_WEB_CONTROLS,
+    enableAdBlocker: Boolean = AppFeatureConfig.ENABLE_AD_BLOCKER,
+    enablePullRefresh: Boolean = AppFeatureConfig.ENABLE_PULL_REFRESH
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findHostingActivity() }
@@ -84,6 +133,8 @@ fun SmartWebView(
     var isLoading by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
     var canGoBack by remember { mutableStateOf(false) }
+    var canGoForward by remember { mutableStateOf(false) }
+    var currentUrl by remember(sanitizedUrl) { mutableStateOf(sanitizedUrl.orEmpty()) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     var customVideoView by remember { mutableStateOf<View?>(null) }
@@ -99,7 +150,6 @@ fun SmartWebView(
         }
     }
 
-    // Back button closes fullscreen video first, then navigates WebView history.
     BackHandler(enabled = customVideoView != null || canGoBack) {
         if (customVideoView != null) {
             exitFullscreenVideo()
@@ -141,26 +191,17 @@ fun SmartWebView(
         return
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                isRefreshing = true
-                errorMessage = null
-                webViewRef?.reload()
-            },
-            modifier = Modifier.fillMaxSize()
-        ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
+    val webViewContent: @Composable () -> Unit = {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
 
-                        // Trigger reload when user pulls down from the top of the page.
+                    if (enablePullRefresh) {
                         val refreshThresholdPx = 140f * ctx.resources.displayMetrics.density
                         var pullStartY = -1f
                         setOnTouchListener { v, event ->
@@ -191,193 +232,295 @@ fun SmartWebView(
                             }
                             false
                         }
+                    }
 
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            databaseEnabled = true
-                            allowFileAccess = true
-                            allowContentAccess = true
-                            loadWithOverviewMode = true
-                            useWideViewPort = true
-                            javaScriptCanOpenWindowsAutomatically = true
-                            mediaPlaybackRequiresUserGesture = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            cacheMode = WebSettings.LOAD_DEFAULT
-                            userAgentString = MOBILE_CHROME_USER_AGENT
-                        }
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        allowFileAccess = true
+                        allowContentAccess = true
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
+                        javaScriptCanOpenWindowsAutomatically = true
+                        mediaPlaybackRequiresUserGesture = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        userAgentString = MOBILE_CHROME_USER_AGENT
+                    }
 
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress.coerceIn(0, 100)
-                                isLoading = newProgress < 100
-                                if (newProgress >= 100) {
-                                    isRefreshing = false
-                                }
-                            }
-
-                            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                                if (view == null) return
-                                if (customVideoView != null) {
-                                    callback?.onCustomViewHidden()
-                                    return
-                                }
-                                customVideoView = view
-                                customVideoCallback = callback
-                                activity?.setSystemBarsVisible(false)
-                            }
-
-                            override fun onHideCustomView() {
-                                exitFullscreenVideo()
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            loadProgress = newProgress.coerceIn(0, 100)
+                            isLoading = newProgress < 100
+                            if (newProgress >= 100) {
+                                isRefreshing = false
                             }
                         }
 
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                isLoading = true
-                                errorMessage = null
-                                canGoBack = view?.canGoBack() == true
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            if (view == null) return
+                            if (customVideoView != null) {
+                                callback?.onCustomViewHidden()
+                                return
                             }
+                            customVideoView = view
+                            customVideoCallback = callback
+                            activity?.setSystemBarsVisible(false)
+                        }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
+                        override fun onHideCustomView() {
+                            exitFullscreenVideo()
+                        }
+                    }
+
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            if (enableAdBlocker) {
+                                val host = request?.url?.host.orEmpty()
+                                if (isAdHost(host)) {
+                                    return WebResourceResponse(
+                                        "text/plain",
+                                        "utf-8",
+                                        ByteArrayInputStream(ByteArray(0))
+                                    )
+                                }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            isLoading = true
+                            errorMessage = null
+                            if (!url.isNullOrBlank()) currentUrl = url
+                            canGoBack = view?.canGoBack() == true
+                            canGoForward = view?.canGoForward() == true
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            isLoading = false
+                            isRefreshing = false
+                            if (!url.isNullOrBlank()) currentUrl = url
+                            canGoBack = view?.canGoBack() == true
+                            canGoForward = view?.canGoForward() == true
+                        }
+
+                        override fun doUpdateVisitedHistory(
+                            view: WebView?,
+                            url: String?,
+                            isReload: Boolean
+                        ) {
+                            if (!url.isNullOrBlank()) currentUrl = url
+                            canGoBack = view?.canGoBack() == true
+                            canGoForward = view?.canGoForward() == true
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            if (request?.isForMainFrame == true) {
                                 isLoading = false
                                 isRefreshing = false
-                                canGoBack = view?.canGoBack() == true
-                            }
-
-                            override fun doUpdateVisitedHistory(
-                                view: WebView?,
-                                url: String?,
-                                isReload: Boolean
-                            ) {
-                                canGoBack = view?.canGoBack() == true
-                            }
-
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?
-                            ) {
-                                if (request?.isForMainFrame == true) {
-                                    isLoading = false
-                                    isRefreshing = false
-                                    errorMessage = error?.description?.toString()
-                                        ?.takeIf { it.isNotBlank() }
-                                        ?: "Unable to load this page."
-                                }
-                            }
-
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val targetUrl = request?.url?.toString().orEmpty()
-                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                if (scheme.isBlank() || scheme in IN_APP_SCHEMES) {
-                                    return false
-                                }
-                                ctx.openExternalUriSafely(targetUrl)
-                                return true
+                                errorMessage = error?.description?.toString()
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: "Unable to load this page."
                             }
                         }
 
-                        webViewRef = this
-                        loadUrl(sanitizedUrl)
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val targetUrl = request?.url?.toString().orEmpty()
+                            val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                            if (scheme.isBlank() || scheme in IN_APP_SCHEMES) {
+                                return false
+                            }
+                            ctx.openExternalUriSafely(targetUrl)
+                            return true
+                        }
                     }
-                },
-                update = { view ->
-                    webViewRef = view
-                    canGoBack = view.canGoBack()
-                }
-            )
-        }
 
-        // Smooth top linear progress indicator while loading
-        AnimatedVisibility(
-            visible = isLoading && loadProgress in 0..99,
-            enter = fadeIn(),
-            exit = fadeOut(),
+                    webViewRef = this
+                    loadUrl(sanitizedUrl)
+                }
+            },
+            update = { view ->
+                webViewRef = view
+                canGoBack = view.canGoBack()
+                canGoForward = view.canGoForward()
+            }
+        )
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.TopCenter)
+                .weight(1f)
         ) {
-            LinearProgressIndicator(
-                progress = { loadProgress / 100f },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        // Error overlay with retry when the main frame fails to load
-        if (!errorMessage.isNullOrBlank()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.WifiOff,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(44.dp)
-                )
-                Text(
-                    text = "Could not load page",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = errorMessage.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Button(
-                    onClick = {
+            if (enablePullRefresh) {
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        isRefreshing = true
                         errorMessage = null
-                        isLoading = true
-                        webViewRef?.loadUrl(sanitizedUrl)
-                    }
+                        webViewRef?.reload()
+                    },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    webViewContent()
+                }
+            } else {
+                webViewContent()
+            }
+
+            AnimatedVisibility(
+                visible = isLoading && loadProgress in 0..99,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+            ) {
+                LinearProgressIndicator(
+                    progress = { loadProgress / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
+                        imageVector = Icons.Rounded.WifiOff,
                         contentDescription = null,
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .size(18.dp)
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(44.dp)
                     )
-                    Text(text = "Retry")
+                    Text(
+                        text = "Could not load page",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = {
+                            errorMessage = null
+                            isLoading = true
+                            webViewRef?.loadUrl(sanitizedUrl)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .size(18.dp)
+                        )
+                        Text(text = "Retry")
+                    }
                 }
+            }
+
+            val activeVideoView = customVideoView
+            if (activeVideoView != null) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            (activeVideoView.parent as? ViewGroup)?.removeView(activeVideoView)
+                            addView(activeVideoView)
+                        }
+                    },
+                    update = { container ->
+                        if (activeVideoView.parent !== container) {
+                            container.removeAllViews()
+                            (activeVideoView.parent as? ViewGroup)?.removeView(activeVideoView)
+                            container.addView(activeVideoView)
+                        }
+                    }
+                )
             }
         }
 
-        // Fullscreen HTML5 video container overlay
-        val activeVideoView = customVideoView
-        if (activeVideoView != null) {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black),
-                factory = { ctx ->
-                    FrameLayout(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
+        if (showControls && customVideoView == null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { webViewRef?.goBack() },
+                        enabled = canGoBack
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back"
                         )
-                        (activeVideoView.parent as? ViewGroup)?.removeView(activeVideoView)
-                        addView(activeVideoView)
                     }
-                },
-                update = { container ->
-                    if (activeVideoView.parent !== container) {
-                        container.removeAllViews()
-                        (activeVideoView.parent as? ViewGroup)?.removeView(activeVideoView)
-                        container.addView(activeVideoView)
+                    IconButton(
+                        onClick = { webViewRef?.goForward() },
+                        enabled = canGoForward
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "Forward"
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            errorMessage = null
+                            isLoading = true
+                            webViewRef?.reload()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reload"
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            context.openUrlSafely(currentUrl.ifBlank { sanitizedUrl })
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = "Open in browser"
+                        )
                     }
                 }
-            )
+            }
         }
     }
 }
