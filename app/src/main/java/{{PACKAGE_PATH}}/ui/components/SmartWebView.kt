@@ -17,7 +17,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -469,7 +468,7 @@ fun SmartWebView(
             }
 
             if (normalizedProgress == "TOP_LINE") {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = isLoading && loadProgress in 0..99,
                     enter = fadeIn(),
                     exit = fadeOut(),

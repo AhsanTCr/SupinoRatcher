@@ -55,8 +55,8 @@ import {{PACKAGE_NAME}}.engine.ScreenTabConfig
 import {{PACKAGE_NAME}}.ui.components.GlobalCommandSearchDialog
 import {{PACKAGE_NAME}}.ui.components.NotificationInboxSheet
 import {{PACKAGE_NAME}}.ui.components.QuickAssistFab
-import {{PACKAGE_NAME}}.ui.components.SmartWebView
 import {{PACKAGE_NAME}}.ui.studio.OwnerStudioScreen
+import {{PACKAGE_NAME}}.utils.InboxNotification
 import {{PACKAGE_NAME}}.utils.NotificationInbox
 import {{PACKAGE_NAME}}.utils.ProfileManager
 import {{PACKAGE_NAME}}.ui.modes.AudioPlayerMode
@@ -79,9 +79,6 @@ import {{PACKAGE_NAME}}.ui.modes.QuotesMode
 import {{PACKAGE_NAME}}.ui.modes.RecipeBookMode
 import {{PACKAGE_NAME}}.ui.modes.VideoPlayerMode
 import {{PACKAGE_NAME}}.ui.modes.WebViewMode
-import {{PACKAGE_NAME}}.ui.screens.AppScreenConfig
-import {{PACKAGE_NAME}}.ui.screens.DashboardScreen
-import {{PACKAGE_NAME}}.ui.screens.GalleryCardsScreen
 import {{PACKAGE_NAME}}.ui.screens.NotesListScreen
 import {{PACKAGE_NAME}}.ui.screens.ScreenType
 import {{PACKAGE_NAME}}.ui.screens.SettingsScreen
@@ -139,8 +136,7 @@ private data class ResolvedTabEntry(
     val mode: String,
     val url: String = "",
     val dataUrl: String = "",
-    val isExtraSlot: Boolean = false,
-    val legacyCustomScreen: AppScreenConfig? = null
+    val isExtraSlot: Boolean = false
 )
 
 private fun resolveExtraTabInfo(
@@ -165,11 +161,11 @@ private fun buildResolvedEntries(
     customExtraLabel: String,
     customSettingsLabel: String
 ): List<ResolvedTabEntry> {
-    // 1. Highest precedence: SCREENS_CONFIG_JSON (1–5 dynamic mode tabs)
+    // 1. Dynamic tabs from AppBlueprint.state.screensConfigJson (1–5 mode tabs)
     if (customTabs.isNotEmpty()) {
-        return customTabs.mapIndexed { idx, cfg ->
-            val modeUpper = cfg.mode.uppercase(Locale.ROOT).let {
-                if (it in SUPPORTED_MODES) it else "DASHBOARD"
+        return customTabs.mapIndexed { idx: Int, cfg: ScreenTabConfig ->
+            val modeUpper = cfg.mode.uppercase(Locale.ROOT).let { rawMode: String ->
+                if (rawMode in SUPPORTED_MODES) rawMode else "DASHBOARD"
             }
             val icon = resolveTabIcon(cfg.iconName, modeUpper)
             ResolvedTabEntry(
@@ -186,28 +182,7 @@ private fun buildResolvedEntries(
         }
     }
 
-    // 2. Legacy {{CUSTOM_SCREENS_CODE}} hook (kept 100% intact)
-    val legacyCustomScreens: List<AppScreenConfig> = listOfNotNull(
-        {{CUSTOM_SCREENS_CODE}}
-    )
-    if (legacyCustomScreens.isNotEmpty()) {
-        return legacyCustomScreens.mapIndexed { idx, sc ->
-            ResolvedTabEntry(
-                tab = ShellTab(
-                    id = "legacy_${idx}_${sc.route}",
-                    title = sc.title,
-                    icon = sc.icon,
-                    isSettings = sc.type == ScreenType.SETTINGS
-                ),
-                mode = sc.type.name,
-                url = sc.url.ifBlank { APP_URL },
-                dataUrl = APP_DATA_URL,
-                legacyCustomScreen = sc
-            )
-        }
-    }
-
-    // 3. Default mode-aware 3-tab setup using CUSTOM_HOME_TAB / CUSTOM_EXTRA_TAB / CUSTOM_SETTINGS_TAB
+    // 2. Default mode-aware 3-tab setup using customHomeTab / customExtraTab / customSettingsTab
     val (extraTitle, extraIcon, extraMode) = resolveExtraTabInfo(appMode, customExtraLabel)
     return listOf(
         ResolvedTabEntry(
@@ -249,7 +224,9 @@ fun AppNavigation() {
     val blueprint by AppBlueprint.stateFlow.collectAsState()
     val profileState by ProfileManager.stateFlow.collectAsState()
     val inboxList by NotificationInbox.notificationsFlow.collectAsState()
-    val unreadNotificationsCount = remember(inboxList) { inboxList.count { !it.isRead } }
+    val unreadNotificationsCount = remember(inboxList) {
+        inboxList.count { item: InboxNotification -> !item.isRead }
+    }
 
     val appMode = remember { resolvedAppMode() }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -301,10 +278,10 @@ fun AppNavigation() {
 
     fun navigateByQuickAction(targetType: ScreenType) {
         val matchIdx = when (targetType) {
-            ScreenType.SETTINGS -> entries.indexOfFirst { it.tab.isSettings }
-            ScreenType.NOTES_LIST -> entries.indexOfFirst { it.isExtraSlot || it.mode == "NOTES" }
-            ScreenType.GALLERY_CARDS -> entries.indexOfFirst { it.mode in setOf("FAVORITES", "GALLERY", "QUOTES") }
-            ScreenType.WEBVIEW -> entries.indexOfFirst { it.mode == "WEBVIEW" }
+            ScreenType.SETTINGS -> entries.indexOfFirst { entry: ResolvedTabEntry -> entry.tab.isSettings }
+            ScreenType.NOTES_LIST -> entries.indexOfFirst { entry: ResolvedTabEntry -> entry.isExtraSlot || entry.mode == "NOTES" }
+            ScreenType.GALLERY_CARDS -> entries.indexOfFirst { entry: ResolvedTabEntry -> entry.mode in setOf("FAVORITES", "GALLERY", "QUOTES") }
+            ScreenType.WEBVIEW -> entries.indexOfFirst { entry: ResolvedTabEntry -> entry.mode == "WEBVIEW" }
             ScreenType.DASHBOARD -> 0
         }
         if (matchIdx >= 0) selectTab(matchIdx)
@@ -319,7 +296,7 @@ fun AppNavigation() {
     Box(modifier = Modifier.fillMaxSize()) {
         key(profileState.switchVersion) {
             AdaptiveNavigationScaffold(
-                tabs = entries.map { it.tab },
+                tabs = entries.map { entry: ResolvedTabEntry -> entry.tab },
                 selectedIndex = selectedIndex,
                 onSelectIndex = ::selectTab,
                 appName = "{{APP_NAME}}",
@@ -333,23 +310,16 @@ fun AppNavigation() {
                 onOpenSearch = { showCommandSearch = true },
                 unreadNotificationsCount = unreadNotificationsCount,
                 onOpenNotifications = { showNotificationInbox = true }
-            ) { tabIdx, contentModifier ->
+            ) { tabIdx: Int, contentModifier: Modifier ->
                 val entry = entries.getOrNull(tabIdx) ?: entries.first()
-                when {
-                    entry.legacyCustomScreen != null -> RenderLegacyScreen(
-                        screen = entry.legacyCustomScreen,
-                        onQuickAction = ::navigateByQuickAction,
-                        onOpenOwnerStudio = { showOwnerStudio = true },
-                        onOpenNotifications = { showNotificationInbox = true },
-                        snackbarHostState = snackbarHostState,
-                        modifier = contentModifier
-                    )
-                    entry.isExtraSlot -> RenderExtraSlot(
+                if (entry.isExtraSlot) {
+                    RenderExtraSlot(
                         appMode = appMode,
                         dataUrl = entry.dataUrl,
                         modifier = contentModifier
                     )
-                    else -> RenderModeByName(
+                } else {
+                    RenderModeByName(
                         mode = entry.mode,
                         url = entry.url.ifBlank { APP_URL },
                         dataUrl = entry.dataUrl.ifBlank { APP_DATA_URL },
@@ -377,7 +347,7 @@ fun AppNavigation() {
 
     if (showCommandSearch) {
         GlobalCommandSearchDialog(
-            tabs = entries.map { it.tab },
+            tabs = entries.map { entry: ResolvedTabEntry -> entry.tab },
             onSelectTabIndex = ::selectTab,
             onOpenOwnerStudio = { showOwnerStudio = true },
             onDismiss = { showCommandSearch = false }
@@ -480,45 +450,6 @@ private fun RenderExtraSlot(
             modifier = modifier
         )
         else -> NotesListScreen(modifier = modifier)
-    }
-}
-
-@Composable
-private fun RenderLegacyScreen(
-    screen: AppScreenConfig,
-    onQuickAction: (ScreenType) -> Unit,
-    onOpenOwnerStudio: () -> Unit,
-    onOpenNotifications: (() -> Unit)? = null,
-    snackbarHostState: SnackbarHostState,
-    modifier: Modifier = Modifier
-) {
-    val blueprint by AppBlueprint.stateFlow.collectAsState()
-    when (screen.type) {
-        ScreenType.DASHBOARD -> DashboardScreen(
-            title = if (screen.route == "home") "{{APP_NAME}}" else screen.title,
-            subtitle = screen.subtitle,
-            onQuickAction = onQuickAction,
-            modifier = modifier
-        )
-        ScreenType.WEBVIEW -> SmartWebView(
-            url = screen.url.ifBlank { APP_URL },
-            modifier = modifier,
-            showControls = blueprint.showWebControls,
-            enableAdBlocker = blueprint.enableAdBlocker,
-            enablePullRefresh = blueprint.enablePullRefresh,
-            enableDesktopMode = blueprint.enableDesktopMode
-        )
-        ScreenType.NOTES_LIST -> NotesListScreen(
-            storageKey = screen.storageKey.ifBlank { "default_notes" },
-            modifier = modifier
-        )
-        ScreenType.GALLERY_CARDS -> GalleryCardsScreen(modifier = modifier)
-        ScreenType.SETTINGS -> SettingsScreen(
-            enableUpdater = ENABLE_UPDATER,
-            onOpenOwnerStudio = onOpenOwnerStudio,
-            onOpenNotifications = onOpenNotifications,
-            modifier = modifier
-        )
     }
 }
 

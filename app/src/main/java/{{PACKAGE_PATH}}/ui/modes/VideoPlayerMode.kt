@@ -10,7 +10,6 @@ import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -563,7 +562,7 @@ fun VideoPlayerMode(
             }
 
             // Drag-only Gesture / Double-Tap Seek HUD Overlay
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = hudVisible,
                 enter = fadeIn(),
                 exit = fadeOut()
