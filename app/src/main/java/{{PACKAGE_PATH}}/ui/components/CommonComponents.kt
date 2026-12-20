@@ -5,10 +5,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,11 +30,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
@@ -44,11 +45,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import {{PACKAGE_NAME}}.ui.theme.LocalUiSkin
+import {{PACKAGE_NAME}}.engine.AppBlueprint
 import {{PACKAGE_NAME}}.utils.AppFeatureConfig
 import {{PACKAGE_NAME}}.utils.HeaderStyle
-import {{PACKAGE_NAME}}.utils.UiSkin
 import java.util.Calendar
+import java.util.Locale
 
 /**
  * Reusable skin-aware card surface honoring {{UI_SKIN}} and {{CARD_CORNER_DP}}:
@@ -60,79 +61,21 @@ import java.util.Calendar
 @Composable
 fun ThemedSurfaceCard(
     modifier: Modifier = Modifier,
-    shape: Shape = AppFeatureConfig.cardShape,
+    shape: Shape? = null,
     containerColor: Color? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val skin = LocalUiSkin.current
-    val primary = MaterialTheme.colorScheme.primary
-    val secondary = MaterialTheme.colorScheme.secondary
-
-    val resolvedColor = containerColor ?: when (skin) {
-        UiSkin.CLEAN_FLAT -> MaterialTheme.colorScheme.surface
-        UiSkin.SOFT_ELEVATED -> MaterialTheme.colorScheme.surfaceContainerLow
-        UiSkin.GLASS_MODERN -> MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-        UiSkin.BOLD_CONTRAST -> MaterialTheme.colorScheme.surfaceContainerLowest
-    }
-
-    val resolvedBorder: BorderStroke? = when (skin) {
-        UiSkin.CLEAN_FLAT -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        UiSkin.SOFT_ELEVATED -> null
-        UiSkin.GLASS_MODERN -> BorderStroke(
-            width = 1.dp,
-            brush = Brush.linearGradient(
-                listOf(primary.copy(alpha = 0.55f), secondary.copy(alpha = 0.25f))
-            )
-        )
-        UiSkin.BOLD_CONTRAST -> BorderStroke(2.dp, primary.copy(alpha = 0.85f))
-    }
-
-    val resolvedTonalElevation: Dp = when (skin) {
-        UiSkin.CLEAN_FLAT -> 0.dp
-        UiSkin.SOFT_ELEVATED -> 2.dp
-        UiSkin.GLASS_MODERN -> 1.dp
-        UiSkin.BOLD_CONTRAST -> 0.dp
-    }
-
-    val resolvedShadowElevation: Dp = when (skin) {
-        UiSkin.CLEAN_FLAT -> 0.dp
-        UiSkin.SOFT_ELEVATED -> 3.dp
-        UiSkin.GLASS_MODERN -> 2.dp
-        UiSkin.BOLD_CONTRAST -> 0.dp
-    }
-
-    val glassModifier = if (skin == UiSkin.GLASS_MODERN && containerColor == null) {
-        Modifier.background(
-            brush = Brush.linearGradient(
-                listOf(
-                    primary.copy(alpha = 0.10f),
-                    secondary.copy(alpha = 0.05f),
-                    Color.Transparent
-                )
-            ),
-            shape = shape
-        )
-    } else {
-        Modifier
-    }
-
-    val interactiveModifier = if (onClick != null) {
-        modifier.clip(shape).clickable(onClick = onClick)
-    } else {
-        modifier
-    }
-
-    Surface(
-        modifier = interactiveModifier,
+    // Delegates directly to AdaptiveCard with applyDefaultPadding = false so existing
+    // 20 modes receive live UI skin/corner/elevation morphing without double padding.
+    AdaptiveCard(
+        modifier = modifier,
         shape = shape,
-        color = resolvedColor,
-        border = resolvedBorder,
-        tonalElevation = resolvedTonalElevation,
-        shadowElevation = resolvedShadowElevation
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().then(glassModifier), content = content)
-    }
+        containerColor = containerColor,
+        onClick = onClick,
+        applyDefaultPadding = false,
+        content = content
+    )
 }
 
 /**
@@ -223,26 +166,43 @@ fun OfflineBanner(
  * - HERO_GREETING: time-of-day greeting + {{APP_NAME}} + {{BRAND_TAGLINE}}
  * - CENTER_MINIMAL: centered minimalist title + optional tagline
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AppTopBar(
     title: String,
     modifier: Modifier = Modifier,
     isBrandHome: Boolean = false,
+    onTitleLongClick: (() -> Unit)? = null,
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {}
 ) {
-    val tagline = AppFeatureConfig.BRAND_TAGLINE
-    val headerStyle = AppFeatureConfig.HEADER_STYLE
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val tagline = blueprint.brandTagline.takeIf { it.isNotBlank() }
+    val headerStyle = when (blueprint.headerStyle.uppercase(Locale.ROOT)) {
+        "HERO_GREETING" -> HeaderStyle.HERO_GREETING
+        "CENTER_MINIMAL" -> HeaderStyle.CENTER_MINIMAL
+        else -> HeaderStyle.COMPACT_LOGO
+    }
     val colors = TopAppBarDefaults.topAppBarColors(
         containerColor = MaterialTheme.colorScheme.surface,
         titleContentColor = MaterialTheme.colorScheme.onSurface
     )
+    val titleModifier = if (onTitleLongClick != null) {
+        Modifier.combinedClickable(
+            onClick = {},
+            onLongClick = onTitleLongClick
+        )
+    } else {
+        Modifier
+    }
 
     if (isBrandHome && headerStyle == HeaderStyle.CENTER_MINIMAL) {
         CenterAlignedTopAppBar(
             title = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    modifier = titleModifier,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
@@ -273,6 +233,7 @@ fun AppTopBar(
             if (isBrandHome && headerStyle == HeaderStyle.HERO_GREETING) {
                 val greeting = remember { timeOfDayGreeting() }
                 Row(
+                    modifier = titleModifier,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -303,6 +264,7 @@ fun AppTopBar(
                 }
             } else if (isBrandHome && headerStyle == HeaderStyle.COMPACT_LOGO) {
                 Row(
+                    modifier = titleModifier,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -330,7 +292,8 @@ fun AppTopBar(
                     text = title,
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = titleModifier
                 )
             }
         },

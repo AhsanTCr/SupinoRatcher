@@ -1,30 +1,46 @@
 package {{PACKAGE_NAME}}.ui.modes
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.speech.tts.TextToSpeech
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -39,31 +55,48 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
-import {{PACKAGE_NAME}}.utils.AppFeatureConfig
-import {{PACKAGE_NAME}}.utils.LocalStore
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.InsightsTracker
+import {{PACKAGE_NAME}}.engine.UniversalItem
+import {{PACKAGE_NAME}}.engine.UserContentRepository
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
+import {{PACKAGE_NAME}}.ui.components.BespokeEmptyState
+import {{PACKAGE_NAME}}.ui.composer.DynamicPageComposer
 import {{PACKAGE_NAME}}.utils.RemoteDataHelper
 import {{PACKAGE_NAME}}.utils.copyToClipboard
 import {{PACKAGE_NAME}}.utils.loadStringSet
+import {{PACKAGE_NAME}}.utils.saveBitmapToPictures
 import {{PACKAGE_NAME}}.utils.saveStringSet
+import {{PACKAGE_NAME}}.utils.shareFileViaProvider
+import {{PACKAGE_NAME}}.utils.shareText
 import {{PACKAGE_NAME}}.utils.shareToWhatsAppOrSheet
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.UUID
 
 private const val KEY_FAVORITE_QUOTES = "favorite_quote_ids"
-private const val KEY_CUSTOM_QUOTES = "user_custom_quotes"
 
 data class QuoteItem(
     val id: String,
@@ -73,9 +106,11 @@ data class QuoteItem(
 )
 
 /**
- * Mode 2: QUOTES
- * Driven by AppFeatureConfig: INITIAL_ITEMS_JSON seeding, GRID_COLUMNS,
- * CARD_CORNER_DP + UI_SKIN (ThemedSurfaceCard), SHOW_SEARCH_BAR, and ALLOW_USER_ADD_ITEMS.
+ * Mode 2: QUOTES (V4.5)
+ * Extras:
+ * - `quote_card_style`: "GRADIENT_POSTER" | "MINIMAL_TYPOGRAPHY" | "GLASS_CARD"
+ * - `quote_save_as_image`: Boolean (renders gradient PNG via Canvas for Save/Share)
+ * - `quote_tts_enabled`: Boolean (native TextToSpeech read-aloud button)
  */
 @Composable
 fun QuotesMode(
@@ -84,8 +119,92 @@ fun QuotesMode(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val initialSeed = remember { parseInitialQuotes() ?: starterQuotes() }
-    var userQuotes by remember { mutableStateOf(loadUserQuotes(context)) }
+    val scope = rememberCoroutineScope()
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val customItems by UserContentRepository.itemsFlow.collectAsState()
+
+    val quoteCardStyle = remember(blueprint.modeExtrasJson) {
+        when (blueprint.extraString("quote_card_style", "GLASS_CARD").uppercase(Locale.ROOT)) {
+            "GRADIENT_POSTER" -> "GRADIENT_POSTER"
+            "MINIMAL_TYPOGRAPHY" -> "MINIMAL_TYPOGRAPHY"
+            else -> "GLASS_CARD"
+        }
+    }
+    val saveAsImageEnabled = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("quote_save_as_image", true)
+    }
+    val ttsEnabled = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("quote_tts_enabled", true)
+    }
+
+    var ttsReady by remember { mutableStateOf(false) }
+    val tts = remember(context) {
+        var instance: TextToSpeech? = null
+        runCatching {
+            instance = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    runCatching { instance?.language = Locale.getDefault() }
+                    ttsReady = true
+                }
+            }
+        }
+        instance
+    }
+    DisposableEffect(tts) {
+        onDispose {
+            runCatching {
+                tts?.stop()
+                tts?.shutdown()
+            }
+        }
+    }
+
+    fun speakQuote(quote: QuoteItem) {
+        if (tts == null || !ttsReady) {
+            Toast.makeText(context, "Voice reader initializing...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val speech = if (quote.author.isNotBlank()) "${quote.text}. By ${quote.author}" else quote.text
+        runCatching {
+            tts.speak(speech, TextToSpeech.QUEUE_FLUSH, null, quote.id)
+        }
+    }
+
+    val primaryColorInt = MaterialTheme.colorScheme.primary.toArgb()
+    val secondaryColorInt = MaterialTheme.colorScheme.tertiary.toArgb()
+
+    fun saveOrShareQuotePng(quote: QuoteItem, saveToGallery: Boolean) {
+        scope.launch {
+            val bitmap = withContext(Dispatchers.Default) {
+                renderQuotePosterBitmap(quote, primaryColorInt, secondaryColorInt)
+            }
+            if (saveToGallery) {
+                val uri = saveBitmapToPictures(context, bitmap, "quote_${quote.id}")
+                Toast.makeText(
+                    context,
+                    if (uri != null) "Quote card saved to Pictures!" else "Unable to save image.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                val cached = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val f = File(context.cacheDir, "quote_card_${quote.id}.png")
+                        FileOutputStream(f).use { out ->
+                            bitmap.compress(Bitmap.CompressFormat.PNG, 96, out)
+                        }
+                        f
+                    }.getOrNull()
+                }
+                if (cached != null) {
+                    InsightsTracker.recordShare()
+                    context.shareFileViaProvider(cached, "image/png", "Share Quote Image")
+                } else {
+                    Toast.makeText(context, "Could not prepare quote image.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     var remoteQuotes by remember { mutableStateOf<List<QuoteItem>>(emptyList()) }
     var isLoadingRemote by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf("All") }
@@ -97,26 +216,31 @@ fun QuotesMode(
         if (RemoteDataHelper.sanitizeRemoteDataUrl(dataUrl) == null) return@LaunchedEffect
         isLoadingRemote = true
         val remote = fetchRemoteQuotes(dataUrl)
-        if (remote.isNotEmpty()) {
-            remoteQuotes = remote
-        }
+        if (remote.isNotEmpty()) remoteQuotes = remote
         isLoadingRemote = false
     }
 
-    val quotes = remember(userQuotes, remoteQuotes, initialSeed) {
-        userQuotes + (if (remoteQuotes.isNotEmpty()) remoteQuotes else initialSeed)
+    val hydratedQuotes = remember(customItems, remoteQuotes) {
+        val fallback = (if (remoteQuotes.isNotEmpty()) remoteQuotes else starterQuotes()).map {
+            UniversalItem(id = it.id, title = it.text, subtitle = it.author, category = it.category, mode = "QUOTES")
+        }
+        UserContentRepository.getItemsForMode("QUOTES", fallback).map { u ->
+            QuoteItem(
+                id = u.id,
+                text = u.body.ifBlank { u.title },
+                author = u.subtitle,
+                category = u.category.ifBlank { "General" }
+            )
+        }
     }
 
-    val categories = remember(quotes) {
-        val preferred = listOf("Motivational", "Islamic", "Love", "Sad", "Funny")
-        val extras = quotes.map { it.category }.distinct().filterNot { it in preferred }.sorted()
-        val activePreferred = preferred.filter { cat -> quotes.any { it.category.equals(cat, ignoreCase = true) } }
-        listOf("All") + activePreferred + extras
+    val categories = remember(hydratedQuotes) {
+        listOf("All") + hydratedQuotes.map { it.category }.distinct().sorted()
     }
 
-    val visibleQuotes = remember(quotes, selectedCategory, searchQuery, favoriteIds, showFavoritesOnly) {
-        val needle = if (AppFeatureConfig.SHOW_SEARCH_BAR) searchQuery.trim() else ""
-        quotes.filter { item ->
+    val visibleQuotes = remember(hydratedQuotes, selectedCategory, searchQuery, favoriteIds, showFavoritesOnly, blueprint.showSearchBar) {
+        val needle = if (blueprint.showSearchBar) searchQuery.trim() else ""
+        hydratedQuotes.filter { item ->
             val matchesFav = !showFavoritesOnly || item.id in favoriteIds
             val matchesCat = selectedCategory == "All" || item.category.equals(selectedCategory, ignoreCase = true)
             val matchesSearch = needle.isEmpty() ||
@@ -131,12 +255,13 @@ fun QuotesMode(
         val updated = if (id in favoriteIds) favoriteIds - id else favoriteIds + id
         favoriteIds = updated
         saveStringSet(context, KEY_FAVORITE_QUOTES, updated)
+        InsightsTracker.recordFavorite()
     }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         floatingActionButton = {
-            if (!showFavoritesOnly && AppFeatureConfig.ALLOW_USER_ADD_ITEMS) {
+            if (!showFavoritesOnly && blueprint.showFabAddButton && blueprint.allowUserAddItems) {
                 FloatingActionButton(onClick = { showAddDialog = true }) {
                     Icon(Icons.Rounded.Add, contentDescription = "Add quote")
                 }
@@ -147,156 +272,146 @@ fun QuotesMode(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (AppFeatureConfig.SHOW_SEARCH_BAR) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = {
-                        Text(text = if (showFavoritesOnly) "Search favorites..." else "Search quotes & shayari...")
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (!showFavoritesOnly) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    categories.forEach { category ->
-                        FilterChip(
-                            selected = selectedCategory == category,
-                            onClick = { selectedCategory = category },
-                            label = { Text(text = category) }
-                        )
-                    }
-                }
-            }
-
             if (isLoadingRemote) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
-
-            if (visibleQuotes.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = if (showFavoritesOnly) Icons.Rounded.FavoriteBorder else Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(40.dp)
+            DynamicPageComposer(
+                appName = "{{APP_NAME}}",
+                tagline = blueprint.brandTagline,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                searchPlaceholder = if (showFavoritesOnly) "Search favorites..." else "Search quotes & wisdom...",
+                categories = if (showFavoritesOnly) emptyList() else categories,
+                selectedCategory = selectedCategory,
+                onCategorySelect = { cat ->
+                    selectedCategory = cat
+                    InsightsTracker.recordCategoryView(cat)
+                },
+                featuredItems = if (showFavoritesOnly) emptyList() else hydratedQuotes.take(5).map {
+                    UniversalItem(id = it.id, title = it.text, subtitle = it.author, category = it.category, mode = "QUOTES")
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (visibleQuotes.isEmpty()) {
+                    BespokeEmptyState(
+                        titleOverride = if (showFavoritesOnly) "No Favorites Yet" else blueprint.emptyStateTitle,
+                        subtitleOverride = if (showFavoritesOnly) "Tap the heart icon on any quote to save it here." else blueprint.emptyStateSubtitle,
+                        icon = if (showFavoritesOnly) Icons.Rounded.FavoriteBorder else Icons.Rounded.FormatQuote
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = if (showFavoritesOnly) "No favorite quotes yet" else "No matching quotes",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(AppFeatureConfig.GRID_COLUMNS),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 84.dp)
-                ) {
-                    items(visibleQuotes, key = { it.id }) { quote ->
-                        val isFav = quote.id in favoriteIds
-                        val sharePayload = if (quote.author.isNotBlank()) {
-                            "\"${quote.text}\"\n— ${quote.author}"
-                        } else {
-                            quote.text
-                        }
-                        ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                } else {
+                    when (blueprint.listLayoutMode.uppercase(Locale.ROOT)) {
+                        "CAROUSEL" -> {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.secondaryContainer
-                                    ) {
-                                        Text(
-                                            text = quote.category,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { toggleFavorite(quote.id) },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                            contentDescription = if (isFav) "Remove favorite" else "Add favorite",
-                                            tint = if (isFav) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-
-                                Text(
-                                    text = quote.text,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-
-                                if (quote.author.isNotBlank()) {
-                                    Text(
-                                        text = "— ${quote.author}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                items(visibleQuotes, key = { it.id }) { quote ->
+                                    QuoteCardView(
+                                        quote = quote,
+                                        cardStyle = quoteCardStyle,
+                                        isFav = quote.id in favoriteIds,
+                                        showCopy = blueprint.showCopyButton,
+                                        showShare = blueprint.showShareButton,
+                                        showFav = blueprint.showFavoriteButton,
+                                        showTts = ttsEnabled,
+                                        showSaveImage = saveAsImageEnabled,
+                                        onToggleFav = { toggleFavorite(quote.id) },
+                                        onSpeak = { speakQuote(quote) },
+                                        onSaveImage = { saveOrShareQuotePng(quote, saveToGallery = true) },
+                                        onShareImage = { saveOrShareQuotePng(quote, saveToGallery = false) },
+                                        onCopy = { payload ->
+                                            InsightsTracker.recordItemClick(quote.category)
+                                            context.copyToClipboard("Quote", payload)
+                                        },
+                                        onShare = { payload ->
+                                            InsightsTracker.recordShare()
+                                            context.shareText(payload, "Share Quote")
+                                        },
+                                        onWhatsApp = { payload ->
+                                            InsightsTracker.recordShare()
+                                            context.shareToWhatsAppOrSheet(payload)
+                                        },
+                                        modifier = Modifier.width(290.dp)
                                     )
                                 }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
-                                ) {
-                                    IconButton(
-                                        onClick = { context.copyToClipboard(label = "Quote", text = sharePayload) },
-                                        modifier = Modifier.size(34.dp)
+                            }
+                        }
+                        "GRID_2", "GRID_3" -> {
+                            val cols = if (blueprint.listLayoutMode.equals("GRID_3", true)) 3 else 2
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                visibleQuotes.chunked(cols).forEach { rowItems ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(16.dp))
+                                        rowItems.forEach { quote ->
+                                            QuoteCardView(
+                                                quote = quote,
+                                                cardStyle = quoteCardStyle,
+                                                isFav = quote.id in favoriteIds,
+                                                showCopy = blueprint.showCopyButton,
+                                                showShare = blueprint.showShareButton,
+                                                showFav = blueprint.showFavoriteButton,
+                                                showTts = ttsEnabled,
+                                                showSaveImage = saveAsImageEnabled,
+                                                onToggleFav = { toggleFavorite(quote.id) },
+                                                onSpeak = { speakQuote(quote) },
+                                                onSaveImage = { saveOrShareQuotePng(quote, saveToGallery = true) },
+                                                onShareImage = { saveOrShareQuotePng(quote, saveToGallery = false) },
+                                                onCopy = { payload ->
+                                                    InsightsTracker.recordItemClick(quote.category)
+                                                    context.copyToClipboard("Quote", payload)
+                                                },
+                                                onShare = { payload ->
+                                                    InsightsTracker.recordShare()
+                                                    context.shareText(payload, "Share Quote")
+                                                },
+                                                onWhatsApp = { payload ->
+                                                    InsightsTracker.recordShare()
+                                                    context.shareToWhatsAppOrSheet(payload)
+                                                },
+                                                compact = cols == 3,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        repeat(cols - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
-                                    IconButton(
-                                        onClick = { context.shareToWhatsAppOrSheet(sharePayload) },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Share, contentDescription = "Share", modifier = Modifier.size(16.dp))
-                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                visibleQuotes.forEach { quote ->
+                                    QuoteCardView(
+                                        quote = quote,
+                                        cardStyle = quoteCardStyle,
+                                        isFav = quote.id in favoriteIds,
+                                        showCopy = blueprint.showCopyButton,
+                                        showShare = blueprint.showShareButton,
+                                        showFav = blueprint.showFavoriteButton,
+                                        showTts = ttsEnabled,
+                                        showSaveImage = saveAsImageEnabled,
+                                        onToggleFav = { toggleFavorite(quote.id) },
+                                        onSpeak = { speakQuote(quote) },
+                                        onSaveImage = { saveOrShareQuotePng(quote, saveToGallery = true) },
+                                        onShareImage = { saveOrShareQuotePng(quote, saveToGallery = false) },
+                                        onCopy = { payload ->
+                                            InsightsTracker.recordItemClick(quote.category)
+                                            context.copyToClipboard("Quote", payload)
+                                        },
+                                        onShare = { payload ->
+                                            InsightsTracker.recordShare()
+                                            context.shareText(payload, "Share Quote")
+                                        },
+                                        onWhatsApp = { payload ->
+                                            InsightsTracker.recordShare()
+                                            context.shareToWhatsAppOrSheet(payload)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
                             }
                         }
@@ -313,19 +428,20 @@ fun QuotesMode(
 
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
-            title = { Text(text = "Add Quote") },
+            title = { Text("Add Quote") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = text,
                         onValueChange = { text = it },
-                        label = { Text(text = "Quote / Shayari") },
+                        label = { Text("Quote / Shayari") },
+                        minLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = author,
                         onValueChange = { author = it },
-                        label = { Text(text = "Author (optional)") },
+                        label = { Text("Author (optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -339,83 +455,430 @@ fun QuotesMode(
                             FilterChip(
                                 selected = category == cat,
                                 onClick = { category = cat },
-                                label = { Text(text = cat) }
+                                label = { Text(cat) }
                             )
                         }
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text(text = "Cancel") }
+                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
             },
             confirmButton = {
                 Button(onClick = {
                     val clean = text.trim()
                     if (clean.isEmpty()) return@Button
-                    val item = QuoteItem(
-                        id = "user_q_${UUID.randomUUID()}",
-                        text = clean,
-                        author = author.trim(),
-                        category = category
+                    UserContentRepository.addItem(
+                        UniversalItem(
+                            id = "user_q_${UUID.randomUUID()}",
+                            title = clean,
+                            subtitle = author.trim(),
+                            category = category,
+                            body = clean,
+                            mode = "QUOTES"
+                        )
                     )
-                    val updated = listOf(item) + userQuotes
-                    userQuotes = updated
-                    saveUserQuotes(context, updated)
                     showAddDialog = false
-                }) {
-                    Text(text = "Save")
-                }
+                }) { Text("Save") }
             }
         )
     }
 }
 
-private fun parseInitialQuotes(): List<QuoteItem>? {
-    val array = AppFeatureConfig.parseInitialJsonArray("quotes", "items", "data") ?: return null
-    val parsed = parseQuoteJsonArray(array, "seed_q")
-    return parsed.takeIf { it.isNotEmpty() }
+@Composable
+private fun QuoteCardView(
+    quote: QuoteItem,
+    cardStyle: String,
+    isFav: Boolean,
+    showCopy: Boolean,
+    showShare: Boolean,
+    showFav: Boolean,
+    showTts: Boolean,
+    showSaveImage: Boolean,
+    onToggleFav: () -> Unit,
+    onSpeak: () -> Unit,
+    onSaveImage: () -> Unit,
+    onShareImage: () -> Unit,
+    onCopy: (String) -> Unit,
+    onShare: (String) -> Unit,
+    onWhatsApp: (String) -> Unit,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val sharePayload = if (quote.author.isNotBlank()) {
+        "\"${quote.text}\"\n— ${quote.author}"
+    } else {
+        quote.text
+    }
+
+    when (cardStyle) {
+        "GRADIENT_POSTER" -> {
+            val gradient = Brush.linearGradient(
+                listOf(
+                    MaterialTheme.colorScheme.primary,
+                    MaterialTheme.colorScheme.tertiary
+                )
+            )
+            AdaptiveCard(
+                modifier = modifier,
+                applyDefaultPadding = false
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(gradient)
+                        .padding(if (compact) 12.dp else 18.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.White.copy(alpha = 0.22f)
+                            ) {
+                                Text(
+                                    text = quote.category,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (showFav) {
+                                IconButton(onClick = onToggleFav, modifier = Modifier.size(30.dp)) {
+                                    Icon(
+                                        imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        contentDescription = "Favorite",
+                                        tint = if (isFav) Color(0xFFFFCDD2) else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Icon(
+                            imageVector = Icons.Rounded.FormatQuote,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(if (compact) 22.dp else 30.dp)
+                        )
+                        Text(
+                            text = quote.text,
+                            style = if (compact) {
+                                MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            } else {
+                                MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            },
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
+                        if (quote.author.isNotBlank()) {
+                            Text(
+                                text = "— ${quote.author}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.85f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        QuoteActionsBar(
+                            sharePayload = sharePayload,
+                            tintColor = Color.White,
+                            showCopy = showCopy,
+                            showShare = showShare,
+                            showTts = showTts,
+                            showSaveImage = showSaveImage,
+                            compact = compact,
+                            onSpeak = onSpeak,
+                            onSaveImage = onSaveImage,
+                            onShareImage = onShareImage,
+                            onCopy = onCopy,
+                            onShare = onShare,
+                            onWhatsApp = onWhatsApp
+                        )
+                    }
+                }
+            }
+        }
+
+        "MINIMAL_TYPOGRAPHY" -> {
+            AdaptiveCard(
+                modifier = modifier,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .fillMaxHeight()
+                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = quote.category.uppercase(Locale.ROOT),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (showFav) {
+                                IconButton(onClick = onToggleFav, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        contentDescription = "Favorite",
+                                        tint = if (isFav) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "“${quote.text}”",
+                            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (quote.author.isNotBlank()) {
+                            Text(
+                                text = quote.author,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        QuoteActionsBar(
+                            sharePayload = sharePayload,
+                            tintColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            showCopy = showCopy,
+                            showShare = showShare,
+                            showTts = showTts,
+                            showSaveImage = showSaveImage,
+                            compact = compact,
+                            onSpeak = onSpeak,
+                            onSaveImage = onSaveImage,
+                            onShareImage = onShareImage,
+                            onCopy = onCopy,
+                            onShare = onShare,
+                            onWhatsApp = onWhatsApp
+                        )
+                    }
+                }
+            }
+        }
+
+        else -> {
+            AdaptiveCard(modifier = modifier) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = quote.category,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                maxLines = 1
+                            )
+                        }
+                        if (showFav) {
+                            IconButton(onClick = onToggleFav, modifier = Modifier.size(30.dp)) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = "Favorite",
+                                    tint = if (isFav) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = quote.text,
+                        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (quote.author.isNotBlank()) {
+                        Text(
+                            text = "— ${quote.author}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    QuoteActionsBar(
+                        sharePayload = sharePayload,
+                        tintColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        showCopy = showCopy,
+                        showShare = showShare,
+                        showTts = showTts,
+                        showSaveImage = saveAsImageFlag(showSaveImage),
+                        compact = compact,
+                        onSpeak = onSpeak,
+                        onSaveImage = onSaveImage,
+                        onShareImage = onShareImage,
+                        onCopy = onCopy,
+                        onShare = onShare,
+                        onWhatsApp = onWhatsApp
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun saveAsImageFlag(value: Boolean): Boolean = value
+
+@Composable
+private fun QuoteActionsBar(
+    sharePayload: String,
+    tintColor: Color,
+    showCopy: Boolean,
+    showShare: Boolean,
+    showTts: Boolean,
+    showSaveImage: Boolean,
+    compact: Boolean,
+    onSpeak: () -> Unit,
+    onSaveImage: () -> Unit,
+    onShareImage: () -> Unit,
+    onCopy: (String) -> Unit,
+    onShare: (String) -> Unit,
+    onWhatsApp: (String) -> Unit
+) {
+    if (!showCopy && !showShare && !showTts && !showSaveImage) return
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (showTts) {
+            IconButton(onClick = onSpeak, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.VolumeUp, contentDescription = "Read aloud", tint = tintColor, modifier = Modifier.size(17.dp))
+            }
+        }
+        if (showSaveImage && !compact) {
+            IconButton(onClick = onSaveImage, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Download, contentDescription = "Save image", tint = tintColor, modifier = Modifier.size(17.dp))
+            }
+            IconButton(onClick = onShareImage, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Image, contentDescription = "Share quote card", tint = tintColor, modifier = Modifier.size(17.dp))
+            }
+        }
+        if (showCopy) {
+            IconButton(onClick = { onCopy(sharePayload) }, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = tintColor, modifier = Modifier.size(16.dp))
+            }
+        }
+        if (showShare) {
+            TextButton(onClick = { onWhatsApp(sharePayload) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                Text("WA", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tintColor)
+            }
+            IconButton(onClick = { onShare(sharePayload) }, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Share, contentDescription = "Share", tint = tintColor, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+private fun renderQuotePosterBitmap(quote: QuoteItem, primaryColor: Int, secondaryColor: Int): Bitmap {
+    val width = 1080
+    val height = 1080
+    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            0f,
+            0f,
+            width.toFloat(),
+            height.toFloat(),
+            primaryColor,
+            secondaryColor,
+            Shader.TileMode.CLAMP
+        )
+    }
+    canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(65, 255, 255, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 6f
+    }
+    canvas.drawRoundRect(52f, 52f, width - 52f, height - 52f, 44f, 44f, borderPaint)
+
+    val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(210, 255, 255, 255)
+        textSize = 34f
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+    canvas.drawText(quote.category.uppercase(Locale.ROOT), width / 2f, 150f, badgePaint)
+
+    val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        textSize = if (quote.text.length > 140) 44f else 54f
+        isFakeBoldText = true
+    }
+    val maxTextWidth = width - 192
+    val staticLayout = StaticLayout.Builder
+        .obtain(quote.text, 0, quote.text.length, textPaint, maxTextWidth)
+        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+        .setLineSpacing(14f, 1.15f)
+        .build()
+
+    canvas.save()
+    val startY = ((height - staticLayout.height) / 2f).coerceAtLeast(210f)
+    canvas.translate(96f, startY)
+    staticLayout.draw(canvas)
+    canvas.restore()
+
+    if (quote.author.isNotBlank()) {
+        val authorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(230, 255, 255, 255)
+            textSize = 38f
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("— ${quote.author}", width / 2f, (startY + staticLayout.height + 90f).coerceAtMost(height - 130f), authorPaint)
+    }
+
+    return bmp
 }
 
 private suspend fun fetchRemoteQuotes(url: String): List<QuoteItem> {
     val body = RemoteDataHelper.fetchText(url) ?: return emptyList()
     val array = RemoteDataHelper.extractJsonArray(body, "quotes", "items", "data") ?: return emptyList()
-    return parseQuoteJsonArray(array, "remote_q")
-}
-
-private fun parseQuoteJsonArray(array: JSONArray, prefix: String): List<QuoteItem> {
     val result = mutableListOf<QuoteItem>()
     for (i in 0 until array.length()) {
         val o = array.optJSONObject(i) ?: continue
-        val text = o.optString("text").trim()
+        val text = o.optString("text").ifBlank { o.optString("title") }.trim()
         if (text.isEmpty()) continue
         result.add(
             QuoteItem(
-                id = o.optString("id").ifBlank { "${prefix}_$i" },
+                id = o.optString("id").ifBlank { "remote_q_$i" },
                 text = text,
-                author = o.optString("author").trim(),
+                author = o.optString("author").ifBlank { o.optString("subtitle") }.trim(),
                 category = o.optString("category").trim().ifBlank { "Motivational" }
             )
         )
     }
     return result
-}
-
-private fun loadUserQuotes(context: Context): List<QuoteItem> =
-    parseQuoteJsonArray(LocalStore.getJsonArray(context, KEY_CUSTOM_QUOTES), "user_q")
-
-private fun saveUserQuotes(context: Context, quotes: List<QuoteItem>) {
-    val array = JSONArray()
-    quotes.forEach { q ->
-        array.put(
-            JSONObject().apply {
-                put("id", q.id)
-                put("text", q.text)
-                put("author", q.author)
-                put("category", q.category)
-            }
-        )
-    }
-    LocalStore.putJsonArray(context, KEY_CUSTOM_QUOTES, array)
 }
 
 private fun starterQuotes(): List<QuoteItem> = listOf(
@@ -424,9 +887,6 @@ private fun starterQuotes(): List<QuoteItem> = listOf(
     QuoteItem("q3", "Verily, with every hardship comes ease. (Quran 94:6)", "Surah Ash-Sharh", "Islamic"),
     QuoteItem("q4", "Speak good or remain silent, for kindness leaves a lasting mark.", "Wisdom", "Islamic"),
     QuoteItem("q5", "True love is quiet patience, gentle honesty, and standing together in storms.", "Heart Notes", "Love"),
-    QuoteItem("q6", "Tumhara naam jab bhi dil mein aata hai, chehre par muskurahat aa jaati hai.", "Shayari", "Love"),
-    QuoteItem("q7", "Some nights teach us more about strength than a hundred easy mornings.", "Reflection", "Sad"),
-    QuoteItem("q8", "Waqt guzar jaata hai, bas yaadein dil ke kisi kone mein reh jaati hain.", "Shayari", "Sad"),
-    QuoteItem("q9", "I put my phone on airplane mode, yet my thoughts still haven't landed.", "Light Humor", "Funny"),
-    QuoteItem("q10", "My wallet is like an onion—opening it makes me cry.", "Everyday Joke", "Funny")
+    QuoteItem("q6", "Some nights teach us more about strength than a hundred easy mornings.", "Reflection", "Sad"),
+    QuoteItem("q7", "I put my phone on airplane mode, yet my thoughts still haven't landed.", "Light Humor", "Funny")
 )

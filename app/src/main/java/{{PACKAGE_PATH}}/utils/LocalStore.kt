@@ -13,7 +13,8 @@ data class NoteItem(
 
 /**
  * Lightweight SharedPreferences + org.json key-value store with zero external dependencies.
- * Provides typed JSON helpers for lists and interactive notes/checklists.
+ * Automatically namespaces per-user state via [ProfileManager.scopedKey] while preserving
+ * un-prefixed keys for the default profile and `global_*` keys across all profiles.
  */
 object LocalStore {
 
@@ -22,25 +23,28 @@ object LocalStore {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    private fun resolveKey(context: Context, key: String): String =
+        ProfileManager.scopedKey(context, key)
+
     fun getString(context: Context, key: String, defaultValue: String = ""): String =
-        prefs(context).getString(key, defaultValue) ?: defaultValue
+        prefs(context).getString(resolveKey(context, key), defaultValue) ?: defaultValue
 
     fun putString(context: Context, key: String, value: String) {
-        prefs(context).edit().putString(key, value).apply()
+        prefs(context).edit().putString(resolveKey(context, key), value).apply()
     }
 
     fun getBoolean(context: Context, key: String, defaultValue: Boolean = false): Boolean =
-        prefs(context).getBoolean(key, defaultValue)
+        prefs(context).getBoolean(resolveKey(context, key), defaultValue)
 
     fun putBoolean(context: Context, key: String, value: Boolean) {
-        prefs(context).edit().putBoolean(key, value).apply()
+        prefs(context).edit().putBoolean(resolveKey(context, key), value).apply()
     }
 
     fun getInt(context: Context, key: String, defaultValue: Int = 0): Int =
-        prefs(context).getInt(key, defaultValue)
+        prefs(context).getInt(resolveKey(context, key), defaultValue)
 
     fun putInt(context: Context, key: String, value: Int) {
-        prefs(context).edit().putInt(key, value).apply()
+        prefs(context).edit().putInt(resolveKey(context, key), value).apply()
     }
 
     fun getJsonObject(context: Context, key: String): JSONObject? {
@@ -97,7 +101,14 @@ object LocalStore {
     }
 
     fun remove(context: Context, key: String) {
-        prefs(context).edit().remove(key).apply()
+        prefs(context).edit().remove(resolveKey(context, key)).apply()
+    }
+
+    fun clearProfileNamespace(context: Context, prefix: String) {
+        val p = prefs(context)
+        val editor = p.edit()
+        p.all.keys.filter { it.startsWith(prefix) }.forEach { editor.remove(it) }
+        editor.apply()
     }
 
     fun clear(context: Context) {

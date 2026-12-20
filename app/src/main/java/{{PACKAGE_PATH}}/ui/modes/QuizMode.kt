@@ -24,7 +24,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -36,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,10 +53,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.InsightsTracker
+import {{PACKAGE_NAME}}.engine.UniversalItem
+import {{PACKAGE_NAME}}.engine.UserContentRepository
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
+import {{PACKAGE_NAME}}.ui.components.cardShape
 import {{PACKAGE_NAME}}.utils.AppFeatureConfig
 import {{PACKAGE_NAME}}.utils.LocalStore
 import {{PACKAGE_NAME}}.utils.RemoteDataHelper
+import {{PACKAGE_NAME}}.utils.shareText
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 
@@ -68,9 +79,11 @@ data class QuizQuestion(
 )
 
 /**
- * Mode 3: QUIZ
- * Driven by AppFeatureConfig: INITIAL_ITEMS_JSON seeding, QUIZ_TIMER_SECONDS
- * (0 hides timer), ENABLE_HAPTICS_SOUND, and ThemedSurfaceCard (UI_SKIN + CARD_CORNER_DP).
+ * Mode 3: QUIZ (V4.5)
+ * Extras:
+ * - `quiz_lives_count`: Int (0 = unlimited, 3, or 5 hearts; ends round if 0 reached)
+ * - `quiz_shuffle_options`: Boolean (shuffles answer options per question cleanly)
+ * - `quiz_passing_percent`: Int (default 60 — trophy pass vs retry feedback on scorecard)
  */
 @Composable
 fun QuizMode(
@@ -79,11 +92,22 @@ fun QuizMode(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val timerSeconds = AppFeatureConfig.QUIZ_TIMER_SECONDS
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val customItems by UserContentRepository.itemsFlow.collectAsState()
+    val timerSeconds = blueprint.quizTimerSeconds
     val timerEnabled = timerSeconds > 0
 
-    val initialSeed = remember { parseInitialQuestions() ?: starterQuestions() }
-    var allQuestions by remember { mutableStateOf(initialSeed) }
+    val configuredLives = remember(blueprint.modeExtrasJson) {
+        blueprint.extraInt("quiz_lives_count", 0).coerceAtLeast(0)
+    }
+    val shuffleOptions = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("quiz_shuffle_options", true)
+    }
+    val passingPercent = remember(blueprint.modeExtrasJson) {
+        blueprint.extraInt("quiz_passing_percent", 60).coerceIn(10, 100)
+    }
+
+    var remoteQuestions by remember { mutableStateOf<List<QuizQuestion>>(emptyList()) }
     var isLoadingRemote by remember { mutableStateOf(false) }
     var bestScore by remember { mutableIntStateOf(LocalStore.getInt(context, KEY_QUIZ_BEST_SCORE, 0)) }
     var gamesPlayed by remember { mutableIntStateOf(LocalStore.getInt(context, KEY_QUIZ_GAMES_PLAYED, 0)) }
@@ -92,10 +116,36 @@ fun QuizMode(
     var quizQuestions by remember { mutableStateOf<List<QuizQuestion>>(emptyList()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var score by remember { mutableIntStateOf(0) }
+    var streak by remember { mutableIntStateOf(0) }
+    var livesLeft by remember { mutableIntStateOf(configuredLives) }
     var selectedOption by remember { mutableStateOf<Int?>(null) }
     var timeUp by remember { mutableStateOf(false) }
     var timeLeft by remember { mutableIntStateOf(timerSeconds) }
     var showSummary by remember { mutableStateOf(false) }
+
+    val allQuestions = remember(customItems, remoteQuestions) {
+        val fallback = (if (remoteQuestions.isNotEmpty()) remoteQuestions else starterQuestions()).map {
+            UniversalItem(
+                id = it.id,
+                title = it.question,
+                category = it.category,
+                options = it.options,
+                correctIndex = it.correctIndex,
+                explanation = it.explanation,
+                mode = "QUIZ"
+            )
+        }
+        UserContentRepository.getItemsForMode("QUIZ", fallback).mapNotNull { u ->
+            if (u.options.size < 2) null else QuizQuestion(
+                id = u.id,
+                category = u.category.ifBlank { "General" },
+                question = u.title,
+                options = u.options,
+                correctIndex = u.correctIndex.coerceIn(0, u.options.lastIndex),
+                explanation = u.explanation
+            )
+        }
+    }
 
     BackHandler(enabled = activeCategory != null && !showStatsTab) {
         activeCategory = null
@@ -105,9 +155,7 @@ fun QuizMode(
         if (RemoteDataHelper.sanitizeRemoteDataUrl(dataUrl) == null) return@LaunchedEffect
         isLoadingRemote = true
         val remote = fetchRemoteQuestions(dataUrl)
-        if (remote.isNotEmpty()) {
-            allQuestions = remote
-        }
+        if (remote.isNotEmpty()) remoteQuestions = remote
         isLoadingRemote = false
     }
 
@@ -122,6 +170,10 @@ fun QuizMode(
         }
         if (selectedOption == null) {
             timeUp = true
+            streak = 0
+            if (configuredLives > 0) {
+                livesLeft = (livesLeft - 1).coerceAtLeast(0)
+            }
         }
     }
 
@@ -133,7 +185,7 @@ fun QuizMode(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            ThemedSurfaceCard(
+            AdaptiveCard(
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -157,7 +209,7 @@ fun QuizMode(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                ThemedSurfaceCard(modifier = Modifier.weight(1f)) {
+                AdaptiveCard(modifier = Modifier.weight(1f)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "$bestScore",
@@ -171,7 +223,7 @@ fun QuizMode(
                         )
                     }
                 }
-                ThemedSurfaceCard(modifier = Modifier.weight(1f)) {
+                AdaptiveCard(modifier = Modifier.weight(1f)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "$gamesPlayed",
@@ -186,15 +238,16 @@ fun QuizMode(
                     }
                 }
             }
-            ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+            AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Question Bank",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                     )
                     val timerNote = if (timerEnabled) "${timerSeconds}s per question" else "Untimed mode"
+                    val livesNote = if (configuredLives > 0) "$configuredLives lives" else "Unlimited lives"
                     Text(
-                        text = "${allQuestions.size} questions across ${allQuestions.map { it.category }.distinct().size} categories · $timerNote.",
+                        text = "${allQuestions.size} questions · $timerNote · $livesNote · Pass at $passingPercent%.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -217,19 +270,34 @@ fun QuizMode(
     }
 
     fun startQuiz(category: String) {
-        val pool = if (category == "All Topics") {
+        val basePool = if (category == "All Topics") {
             allQuestions
         } else {
             allQuestions.filter { it.category.equals(category, ignoreCase = true) }
-        }.shuffled()
+        }
+        val orderedPool = if (blueprint.shuffleQuestions) basePool.shuffled() else basePool
+        val preparedPool = if (shuffleOptions) {
+            orderedPool.map { q ->
+                val tagged = q.options.mapIndexed { idx, txt -> txt to (idx == q.correctIndex) }.shuffled()
+                q.copy(
+                    options = tagged.map { it.first },
+                    correctIndex = tagged.indexOfFirst { it.second }.coerceAtLeast(0)
+                )
+            }
+        } else {
+            orderedPool
+        }
         activeCategory = category
-        quizQuestions = pool
+        quizQuestions = preparedPool
         currentIndex = 0
         score = 0
+        streak = 0
+        livesLeft = configuredLives
         selectedOption = null
         timeUp = false
         timeLeft = timerSeconds
         showSummary = false
+        InsightsTracker.recordCategoryView(category)
     }
 
     if (activeCategory == null) {
@@ -240,7 +308,7 @@ fun QuizMode(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            ThemedSurfaceCard(
+            AdaptiveCard(
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -258,8 +326,9 @@ fun QuizMode(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         val modeLabel = if (timerEnabled) "${timerSeconds}s Timer" else "Untimed"
+                        val livesText = if (configuredLives > 0) " · $configuredLives Hearts" else ""
                         Text(
-                            text = "Best Score: $bestScore · $modeLabel",
+                            text = "Best Score: $bestScore · $modeLabel$livesText",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                         )
@@ -287,7 +356,7 @@ fun QuizMode(
                 } else {
                     allQuestions.count { it.category.equals(category, ignoreCase = true) }
                 }
-                ThemedSurfaceCard(
+                AdaptiveCard(
                     onClick = { startQuiz(category) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -320,6 +389,8 @@ fun QuizMode(
     if (showSummary || quizQuestions.isEmpty()) {
         val total = quizQuestions.size.coerceAtLeast(1)
         val pct = (score * 100) / total
+        val outOfLives = configuredLives > 0 && livesLeft <= 0
+        val passed = !outOfLives && pct >= passingPercent
         Column(
             modifier = modifier
                 .fillMaxSize()
@@ -328,25 +399,29 @@ fun QuizMode(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(
-                imageVector = Icons.Rounded.EmojiEvents,
+                imageVector = if (passed) Icons.Rounded.EmojiEvents else Icons.Rounded.Refresh,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = if (passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(64.dp)
             )
             Text(
-                text = "Final Scorecard",
+                text = when {
+                    outOfLives -> "Out of Lives!"
+                    passed -> "Quiz Passed!"
+                    else -> "Keep Practicing"
+                },
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
             )
             Text(
                 text = "$score / $total ($pct%)",
                 style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
+                color = if (passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
             )
             Text(
                 text = when {
-                    pct >= 80 -> "Outstanding! You mastered this quiz."
-                    pct >= 50 -> "Nice work! Keep practicing to beat your best."
-                    else -> "Good try! Play again to improve your score."
+                    outOfLives -> "You ran out of hearts. Try again and protect your streak!"
+                    passed -> "Great job! You cleared the $passingPercent% passing goal."
+                    else -> "Score at least $passingPercent% to earn the trophy badge."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -356,9 +431,18 @@ fun QuizMode(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = { activeCategory = null }) { Text(text = "Categories") }
-                Button(onClick = { startQuiz(activeCategory ?: "All Topics") }) { Text(text = "Play Again") }
+                if (blueprint.showShareButton) {
+                    OutlinedButton(onClick = {
+                        InsightsTracker.recordShare()
+                        context.shareText("I scored $score/$total ($pct%) in the ${activeCategory ?: "Quiz"} challenge!", "Share Score")
+                    }) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.padding(end = 4.dp).size(16.dp))
+                        Text(text = "Share")
+                    }
+                }
+                Button(onClick = { startQuiz(activeCategory ?: "All Topics") }) { Text(text = "Retry") }
             }
         }
         return
@@ -384,6 +468,19 @@ fun QuizMode(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (configuredLives > 0) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    repeat(configuredLives) { heartIdx ->
+                        val alive = heartIdx < livesLeft
+                        Icon(
+                            imageVector = if (alive) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = null,
+                            tint = if (alive) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
             if (timerEnabled) {
                 Surface(
                     shape = CircleShape,
@@ -425,7 +522,7 @@ fun QuizMode(
                 color = MaterialTheme.colorScheme.primaryContainer
             ) {
                 Text(
-                    text = "Score: $score",
+                    text = if (streak > 1) "Score: $score · 🔥$streak" else "Score: $score",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -435,13 +532,8 @@ fun QuizMode(
 
         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
 
-        ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = question.category,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -474,21 +566,28 @@ fun QuizMode(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(AppFeatureConfig.cardShape)
+                    .clip(blueprint.cardShape())
                     .clickable(enabled = !answered) {
                         selectedOption = idx
                         val correct = idx == question.correctIndex
-                        triggerQuizHaptic(context, correct)
+                        triggerQuizHaptic(context, correct, blueprint.enableHapticsSound)
+                        InsightsTracker.recordItemClick(question.category)
                         if (correct) {
                             score += 1
+                            streak += 1
                             if (score > bestScore) {
                                 bestScore = score
                                 LocalStore.putInt(context, KEY_QUIZ_BEST_SCORE, score)
                             }
+                        } else {
+                            streak = 0
+                            if (configuredLives > 0) {
+                                livesLeft = (livesLeft - 1).coerceAtLeast(0)
+                            }
                         }
                     },
                 color = bgColor,
-                shape = AppFeatureConfig.cardShape,
+                shape = blueprint.cardShape(),
                 tonalElevation = 1.dp
             ) {
                 Row(
@@ -513,7 +612,7 @@ fun QuizMode(
             }
         }
 
-        if (answered && question.explanation.isNotBlank()) {
+        if (answered && blueprint.showExplanationAfterAnswer && question.explanation.isNotBlank()) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -528,6 +627,8 @@ fun QuizMode(
             }
         }
 
+        val outOfLivesNow = configuredLives > 0 && livesLeft <= 0 && answered
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -535,28 +636,34 @@ fun QuizMode(
             TextButton(onClick = { activeCategory = null }) { Text(text = "Exit") }
             Button(
                 onClick = {
-                    if (currentIndex + 1 < quizQuestions.size) {
+                    if (outOfLivesNow || currentIndex + 1 >= quizQuestions.size) {
+                        gamesPlayed += 1
+                        LocalStore.putInt(context, KEY_QUIZ_GAMES_PLAYED, gamesPlayed)
+                        showSummary = true
+                    } else {
                         currentIndex += 1
                         selectedOption = null
                         timeUp = false
                         timeLeft = timerSeconds
-                    } else {
-                        gamesPlayed += 1
-                        LocalStore.putInt(context, KEY_QUIZ_GAMES_PLAYED, gamesPlayed)
-                        showSummary = true
                     }
                 },
                 enabled = answered
             ) {
-                Text(text = if (currentIndex + 1 < quizQuestions.size) "Next Question" else "See Results")
+                Text(
+                    text = when {
+                        outOfLivesNow -> "See Results"
+                        currentIndex + 1 < quizQuestions.size -> "Next Question"
+                        else -> "See Results"
+                    }
+                )
             }
         }
     }
 }
 
 @Suppress("DEPRECATION")
-private fun triggerQuizHaptic(context: Context, correct: Boolean) {
-    if (!AppFeatureConfig.ENABLE_HAPTICS_SOUND) return
+private fun triggerQuizHaptic(context: Context, correct: Boolean, enabled: Boolean) {
+    if (!enabled) return
     val durationMs = if (correct) 30L else 95L
     runCatching {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -574,6 +681,7 @@ private fun triggerQuizHaptic(context: Context, correct: Boolean) {
     }
 }
 
+@Suppress("unused")
 private fun parseInitialQuestions(): List<QuizQuestion>? {
     val array = AppFeatureConfig.parseInitialJsonArray("questions", "quiz", "items", "data") ?: return null
     return parseQuestionJsonArray(array, "seed_quiz").takeIf { it.isNotEmpty() }

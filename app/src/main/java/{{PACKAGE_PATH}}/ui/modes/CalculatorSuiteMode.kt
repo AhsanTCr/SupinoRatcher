@@ -22,6 +22,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
-import {{PACKAGE_NAME}}.utils.AppFeatureConfig
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.cos
@@ -48,43 +49,69 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+private enum class CalcTabKey(val label: String) {
+    STANDARD("Calc"),
+    BMI("BMI"),
+    AGE("Age"),
+    LOAN("EMI / %")
+}
+
 /**
- * Mode 11: CALCULATOR_SUITE
- * 4-in-1 Smart Calculators:
- * 1. Standard & Scientific Calculator (with history)
- * 2. BMI & Ideal Weight Calculator (with visual health gauge)
- * 3. Exact Age & Birthday Countdown Calculator
- * 4. Discount & Loan EMI Calculator
+ * Mode 11: CALCULATOR_SUITE (V4.5)
+ * Extras:
+ * - `calc_enabled_tabs`: CSV of "STANDARD,BMI,AGE,LOAN" (dynamically filters visible calculator tabs)
+ * - `calc_decimal_places`: Int (default 2, controls numeric formatting precision)
  */
 @Composable
 fun CalculatorSuiteMode(
     modifier: Modifier = Modifier
 ) {
-    val tabs = listOf("Calc", "BMI", "Age", "EMI / %")
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val decimalPlaces = remember(blueprint.modeExtrasJson) {
+        blueprint.extraInt("calc_decimal_places", 2).coerceIn(0, 6)
+    }
+    val enabledTabs = remember(blueprint.modeExtrasJson) {
+        val raw = blueprint.extraString("calc_enabled_tabs", "STANDARD,BMI,AGE,LOAN")
+        val parsed = raw.split(",").mapNotNull { token ->
+            when (token.trim().uppercase(Locale.ROOT)) {
+                "STANDARD", "CALC", "SCIENTIFIC" -> CalcTabKey.STANDARD
+                "BMI", "HEALTH" -> CalcTabKey.BMI
+                "AGE", "BIRTHDAY" -> CalcTabKey.AGE
+                "LOAN", "EMI", "DISCOUNT" -> CalcTabKey.LOAN
+                else -> null
+            }
+        }.distinct()
+        parsed.ifEmpty { CalcTabKey.entries }
+    }
+
     var selectedTab by remember { mutableIntStateOf(0) }
+    val safeTabIdx = selectedTab.coerceIn(0, enabledTabs.lastIndex.coerceAtLeast(0))
+    val activeTab = enabledTabs[safeTabIdx]
 
     Column(modifier = modifier.fillMaxSize()) {
-        ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 12.dp) {
-            tabs.forEachIndexed { idx, label ->
-                Tab(
-                    selected = selectedTab == idx,
-                    onClick = { selectedTab = idx },
-                    text = { Text(text = label) }
-                )
+        if (enabledTabs.size > 1) {
+            ScrollableTabRow(selectedTabIndex = safeTabIdx, edgePadding = 12.dp) {
+                enabledTabs.forEachIndexed { idx, tab ->
+                    Tab(
+                        selected = safeTabIdx == idx,
+                        onClick = { selectedTab = idx },
+                        text = { Text(text = tab.label) }
+                    )
+                }
             }
         }
 
-        when (selectedTab) {
-            0 -> ScientificCalculatorTab(modifier = Modifier.weight(1f))
-            1 -> BmiCalculatorTab(modifier = Modifier.weight(1f))
-            2 -> AgeCalculatorTab(modifier = Modifier.weight(1f))
-            else -> DiscountEmiTab(modifier = Modifier.weight(1f))
+        when (activeTab) {
+            CalcTabKey.STANDARD -> ScientificCalculatorTab(decimalPlaces = decimalPlaces, modifier = Modifier.weight(1f))
+            CalcTabKey.BMI -> BmiCalculatorTab(decimalPlaces = decimalPlaces, modifier = Modifier.weight(1f))
+            CalcTabKey.AGE -> AgeCalculatorTab(modifier = Modifier.weight(1f))
+            CalcTabKey.LOAN -> DiscountEmiTab(decimalPlaces = decimalPlaces, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun ScientificCalculatorTab(modifier: Modifier = Modifier) {
+private fun ScientificCalculatorTab(decimalPlaces: Int, modifier: Modifier = Modifier) {
     var expression by remember { mutableStateOf("") }
     var resultText by remember { mutableStateOf("0") }
     var history by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -98,7 +125,9 @@ private fun ScientificCalculatorTab(modifier: Modifier = Modifier) {
             val formatted = if (value % 1.0 == 0.0 && kotlin.math.abs(value) < 1e12) {
                 value.toLong().toString()
             } else {
-                String.format(Locale.US, "%.6f", value).trimEnd('0').trimEnd('.')
+                val pattern = "%.${decimalPlaces}f"
+                val raw = String.format(Locale.US, pattern, value)
+                if (decimalPlaces == 0) raw else raw.trimEnd('0').trimEnd('.')
             }
             history = (listOf("$expression = $formatted") + history).take(10)
             resultText = formatted
@@ -121,14 +150,12 @@ private fun ScientificCalculatorTab(modifier: Modifier = Modifier) {
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        ThemedSurfaceCard(
+        AdaptiveCard(
             modifier = Modifier.fillMaxWidth(),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -147,7 +174,6 @@ private fun ScientificCalculatorTab(modifier: Modifier = Modifier) {
             }
         }
 
-        // Scientific function chips row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -161,7 +187,6 @@ private fun ScientificCalculatorTab(modifier: Modifier = Modifier) {
             }
         }
 
-        // Main keypad
         numRows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -216,7 +241,7 @@ private fun ScientificCalculatorTab(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun BmiCalculatorTab(modifier: Modifier = Modifier) {
+private fun BmiCalculatorTab(decimalPlaces: Int, modifier: Modifier = Modifier) {
     var weightKg by remember { mutableStateOf("70") }
     var heightCm by remember { mutableStateOf("175") }
 
@@ -233,6 +258,8 @@ private fun BmiCalculatorTab(modifier: Modifier = Modifier) {
         bmi < 30.0 -> "Overweight" to Color(0xFFEF6C00)
         else -> "Obese" to Color(0xFFC62828)
     }
+
+    val fmt = "%.${decimalPlaces.coerceIn(0, 4)}f"
 
     Column(
         modifier = modifier
@@ -258,16 +285,14 @@ private fun BmiCalculatorTab(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth()
         )
 
-        ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = if (bmi > 0) String.format(Locale.US, "%.1f", bmi) else "--",
+                    text = if (bmi > 0) String.format(Locale.US, fmt, bmi) else "--",
                     style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
                     color = statusColor
                 )
@@ -277,7 +302,6 @@ private fun BmiCalculatorTab(modifier: Modifier = Modifier) {
                     color = statusColor
                 )
 
-                // Visual BMI health gauge bar (15 .. 40)
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -311,7 +335,7 @@ private fun BmiCalculatorTab(modifier: Modifier = Modifier) {
                     Text(
                         text = String.format(
                             Locale.US,
-                            "Ideal Weight Range: %.1f kg – %.1f kg",
+                            "Ideal Weight Range: $fmt kg – $fmt kg",
                             idealMin,
                             idealMax
                         ),
@@ -387,11 +411,9 @@ private fun AgeCalculatorTab(modifier: Modifier = Modifier) {
             Text(text = "Select Birth Date: $birthLabel")
         }
 
-        ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -417,7 +439,8 @@ private fun AgeCalculatorTab(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun DiscountEmiTab(modifier: Modifier = Modifier) {
+private fun DiscountEmiTab(decimalPlaces: Int, modifier: Modifier = Modifier) {
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
     var priceStr by remember { mutableStateOf("1000") }
     var discountStr by remember { mutableStateOf("20") }
 
@@ -440,6 +463,12 @@ private fun DiscountEmiTab(modifier: Modifier = Modifier) {
     val totalPayable = emi * n
     val totalInterest = (totalPayable - p).coerceAtLeast(0.0)
 
+    fun fmtMoney(amount: Double): String {
+        val sym = blueprint.currencySymbol.ifBlank { "Rs" }
+        val pattern = "%.${decimalPlaces.coerceIn(0, 4)}f"
+        return "$sym ${String.format(Locale.US, pattern, amount)}"
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -447,17 +476,14 @@ private fun DiscountEmiTab(modifier: Modifier = Modifier) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(text = "Discount Calculator", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = priceStr,
                         onValueChange = { priceStr = it },
-                        label = { Text(text = "Price") },
+                        label = { Text(text = "Price (${blueprint.currencySymbol})") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -472,23 +498,20 @@ private fun DiscountEmiTab(modifier: Modifier = Modifier) {
                     )
                 }
                 Text(
-                    text = "Final: ${AppFeatureConfig.formatCurrency(finalPrice)}  (Save ${AppFeatureConfig.formatCurrency(savings)})",
+                    text = "Final: ${fmtMoney(finalPrice)}  (Save ${fmtMoney(savings)})",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.primary
                 )
             }
         }
 
-        ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(text = "Loan EMI Calculator", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                 OutlinedTextField(
                     value = principalStr,
                     onValueChange = { principalStr = it },
-                    label = { Text(text = "Loan Amount") },
+                    label = { Text(text = "Loan Amount (${blueprint.currencySymbol})") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -512,12 +535,12 @@ private fun DiscountEmiTab(modifier: Modifier = Modifier) {
                     )
                 }
                 Text(
-                    text = "Monthly EMI: ${AppFeatureConfig.formatCurrency(emi)}",
+                    text = "Monthly EMI: ${fmtMoney(emi)}",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "Total Interest: ${AppFeatureConfig.formatCurrency(totalInterest)}  ·  Total: ${AppFeatureConfig.formatCurrency(totalPayable)}",
+                    text = "Total Interest: ${fmtMoney(totalInterest)}  ·  Total: ${fmtMoney(totalPayable)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

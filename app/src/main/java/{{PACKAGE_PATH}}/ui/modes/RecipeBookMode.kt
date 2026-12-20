@@ -1,5 +1,12 @@
 package {{PACKAGE_NAME}}.ui.modes
 
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,10 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -22,7 +27,9 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -32,8 +39,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,15 +55,23 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.InsightsTracker
+import {{PACKAGE_NAME}}.engine.UniversalItem
+import {{PACKAGE_NAME}}.engine.UserContentRepository
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
+import {{PACKAGE_NAME}}.ui.components.BespokeEmptyState
+import {{PACKAGE_NAME}}.ui.composer.DynamicPageComposer
 import {{PACKAGE_NAME}}.utils.formatDurationMs
 import {{PACKAGE_NAME}}.utils.loadStringSet
 import {{PACKAGE_NAME}}.utils.saveStringSet
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 private const val KEY_RECIPE_CHECKS = "recipe_checked_ingredients"
 
@@ -69,16 +87,63 @@ data class RecipeItem(
 )
 
 /**
- * Mode 16: RECIPE_BOOK
- * Cooking & Health Guide with category filters, prep-time/calorie badges,
- * persistent ingredients checklist, and built-in cooking countdown timer.
+ * Mode 16: RECIPE_BOOK (V4.5)
+ * Extras:
+ * - `recipe_servings_scaler`: Boolean (1x / 2x / 4x multiplier pill scaling numeric ingredient amounts)
+ * - `recipe_voice_steps`: Boolean (TextToSpeech step-by-step & full preparation voice reader)
  */
 @Composable
 fun RecipeBookMode(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val recipes = remember { starterRecipes() }
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val customItems by UserContentRepository.itemsFlow.collectAsState()
+
+    val servingsScalerEnabled = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("recipe_servings_scaler", true)
+    }
+    val voiceStepsEnabled = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("recipe_voice_steps", true)
+    }
+
+    val fallbackUniversal = remember {
+        starterRecipes().map { r ->
+            UniversalItem(
+                id = r.id,
+                title = r.title,
+                subtitle = "${r.prepMinutes} min · ${r.calories} kcal",
+                category = r.category,
+                body = r.steps.joinToString("\n"),
+                imageUrl = r.imageUrl,
+                badge = "${r.prepMinutes}m",
+                options = r.ingredients,
+                mode = "RECIPE_BOOK"
+            )
+        }
+    }
+
+    val recipes = remember(customItems) {
+        val hydrated = UserContentRepository.getItemsForMode("RECIPE_BOOK", fallbackUniversal)
+        hydrated.map { item ->
+            val fallback = starterRecipes().firstOrNull { it.id == item.id }
+            val stepLines = item.body.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val prepMin = fallback?.prepMinutes ?: Regex("(\\d+)").find(item.subtitle)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 20
+            val cals = fallback?.calories ?: 320
+            RecipeItem(
+                id = item.id,
+                title = item.title,
+                category = item.category.ifBlank { "Recipe" },
+                prepMinutes = prepMin,
+                calories = cals,
+                imageUrl = item.imageUrl.ifBlank { fallback?.imageUrl.orEmpty() },
+                ingredients = item.options.ifEmpty { fallback?.ingredients ?: listOf("Salt & pepper to taste") },
+                steps = stepLines.ifEmpty { fallback?.steps ?: listOf("Prepare ingredients and cook until done.") }
+            )
+        }
+    }
+
+    var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("All") }
     var checkedIngredients by remember { mutableStateOf(loadStringSet(context, KEY_RECIPE_CHECKS)) }
     var activeRecipe by remember { mutableStateOf<RecipeItem?>(null) }
@@ -87,9 +152,28 @@ fun RecipeBookMode(
         listOf("All") + recipes.map { it.category }.distinct().sorted()
     }
 
-    val visibleRecipes = remember(recipes, selectedCategory) {
-        if (selectedCategory == "All") recipes
-        else recipes.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+    val visibleRecipes = remember(recipes, selectedCategory, searchQuery, blueprint.showSearchBar) {
+        val needle = if (blueprint.showSearchBar) searchQuery.trim() else ""
+        recipes.filter { r ->
+            val matchesCat = selectedCategory == "All" || r.category.equals(selectedCategory, ignoreCase = true)
+            val matchesQuery = needle.isEmpty() ||
+                r.title.contains(needle, ignoreCase = true) ||
+                r.category.contains(needle, ignoreCase = true)
+            matchesCat && matchesQuery
+        }
+    }
+
+    val featuredUniversal = remember(visibleRecipes) {
+        visibleRecipes.take(5).map { r ->
+            UniversalItem(
+                id = r.id,
+                title = r.title,
+                subtitle = "${r.prepMinutes} min",
+                category = r.category,
+                imageUrl = r.imageUrl,
+                badge = "${r.calories} kcal"
+            )
+        }
     }
 
     fun toggleIngredient(recipeId: String, ingredient: String) {
@@ -99,71 +183,92 @@ fun RecipeBookMode(
         saveStringSet(context, KEY_RECIPE_CHECKS, updated)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            categories.forEach { cat ->
-                FilterChip(
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat },
-                    label = { Text(text = cat) }
-                )
+    DynamicPageComposer(
+        appName = "{{APP_NAME}}",
+        tagline = blueprint.brandTagline.ifBlank { "Fresh recipes & built-in cooking timer." },
+        statsText = "${recipes.size} recipes",
+        featuredItems = featuredUniversal,
+        onFeaturedItemClick = { u ->
+            visibleRecipes.firstOrNull { it.id == u.id }?.let {
+                InsightsTracker.recordItemClick(it.category)
+                activeRecipe = it
             }
-        }
-
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)
-        ) {
-            items(visibleRecipes, key = { it.id }) { recipe ->
-                ThemedSurfaceCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { activeRecipe = recipe }
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        AsyncImage(
-                            model = recipe.imageUrl,
-                            contentDescription = recipe.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(155.dp)
-                        )
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = recipe.title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+        },
+        query = searchQuery,
+        onQueryChange = { searchQuery = it },
+        searchPlaceholder = "Search recipes...",
+        categories = categories,
+        selectedCategory = selectedCategory,
+        onCategorySelect = { selectedCategory = it },
+        bottomPadding = PaddingValues(16.dp),
+        modifier = modifier
+    ) {
+        if (visibleRecipes.isEmpty()) {
+            BespokeEmptyState(icon = Icons.Rounded.Restaurant)
+        } else {
+            val layout = blueprint.listLayoutMode.uppercase(Locale.ROOT)
+            when (layout) {
+                "CAROUSEL" -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        visibleRecipes.forEach { recipe ->
+                            RecipeCardItem(
+                                recipe = recipe,
+                                showImages = blueprint.showItemImages,
+                                compact = true,
+                                onClick = {
+                                    InsightsTracker.recordItemClick(recipe.category)
+                                    activeRecipe = recipe
+                                },
+                                modifier = Modifier.width(240.dp)
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                BadgeChip(icon = Icons.Rounded.Schedule, text = "${recipe.prepMinutes} min")
-                                BadgeChip(icon = Icons.Rounded.LocalFireDepartment, text = "${recipe.calories} kcal")
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer
-                                ) {
-                                    Text(
-                                        text = recipe.category,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        }
+                    }
+                }
+                "GRID_2", "GRID_3" -> {
+                    val cols = if (layout == "GRID_3") 3 else 2
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        visibleRecipes.chunked(cols).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowItems.forEach { recipe ->
+                                    RecipeCardItem(
+                                        recipe = recipe,
+                                        showImages = blueprint.showItemImages,
+                                        compact = true,
+                                        onClick = {
+                                            InsightsTracker.recordItemClick(recipe.category)
+                                            activeRecipe = recipe
+                                        },
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
+                                repeat(cols - rowItems.size) {
+                                    Column(modifier = Modifier.weight(1f)) {}
+                                }
                             }
+                        }
+                    }
+                }
+                else -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        visibleRecipes.forEach { recipe ->
+                            RecipeCardItem(
+                                recipe = recipe,
+                                showImages = blueprint.showItemImages,
+                                compact = false,
+                                onClick = {
+                                    InsightsTracker.recordItemClick(recipe.category)
+                                    activeRecipe = recipe
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
@@ -175,12 +280,51 @@ fun RecipeBookMode(
     if (openRecipe != null) {
         var timerSeconds by remember(openRecipe.id) { mutableIntStateOf(openRecipe.prepMinutes * 60) }
         var timerRunning by remember(openRecipe.id) { mutableStateOf(false) }
+        var servingsMultiplier by remember(openRecipe.id) { mutableIntStateOf(1) }
+
+        var ttsReady by remember { mutableStateOf(false) }
+        val tts = remember(openRecipe.id, voiceStepsEnabled) {
+            if (!voiceStepsEnabled) null
+            else {
+                var engine: TextToSpeech? = null
+                runCatching {
+                    engine = TextToSpeech(context.applicationContext) { status ->
+                        if (status == TextToSpeech.SUCCESS) {
+                            runCatching { engine?.language = Locale.getDefault() }
+                            ttsReady = true
+                        }
+                    }
+                }
+                engine
+            }
+        }
+        DisposableEffect(tts) {
+            onDispose {
+                runCatching {
+                    tts?.stop()
+                    tts?.shutdown()
+                }
+            }
+        }
+
+        fun speakStep(text: String) {
+            if (tts != null && ttsReady) {
+                runCatching { tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, openRecipe.id) }
+            } else {
+                Toast.makeText(context, "Voice reader initializing...", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         LaunchedEffect(timerRunning, openRecipe.id) {
             while (timerRunning && timerSeconds > 0) {
                 delay(1000L)
                 timerSeconds -= 1
-                if (timerSeconds == 0) timerRunning = false
+                if (timerSeconds == 0) {
+                    timerRunning = false
+                    if (blueprint.enableHapticsSound) {
+                        vibrateTimerComplete(context)
+                    }
+                }
             }
         }
 
@@ -214,12 +358,9 @@ fun RecipeBookMode(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        // Built-in Cooking Countdown Timer
-                        ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -252,24 +393,43 @@ fun RecipeBookMode(
                             }
                         }
 
-                        Text(
-                            text = "Ingredients Checklist",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        openRecipe.ingredients.forEach { ing ->
-                            val isChecked = "${openRecipe.id}::$ing" in checkedIngredients
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Ingredients",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            if (servingsScalerEnabled) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(1, 2, 4).forEach { mult ->
+                                        FilterChip(
+                                            selected = servingsMultiplier == mult,
+                                            onClick = { servingsMultiplier = mult },
+                                            label = { Text(text = "${mult}x") }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        openRecipe.ingredients.forEach { rawIng ->
+                            val scaled = if (servingsMultiplier == 1) rawIng else scaleIngredientQuantity(rawIng, servingsMultiplier)
+                            val isChecked = "${openRecipe.id}::$rawIng" in checkedIngredients
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { toggleIngredient(openRecipe.id, ing) },
+                                    .clickable { toggleIngredient(openRecipe.id, rawIng) },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Checkbox(
                                     checked = isChecked,
-                                    onCheckedChange = { toggleIngredient(openRecipe.id, ing) }
+                                    onCheckedChange = { toggleIngredient(openRecipe.id, rawIng) }
                                 )
                                 Text(
-                                    text = ing,
+                                    text = scaled,
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None
                                     )
@@ -277,21 +437,143 @@ fun RecipeBookMode(
                             }
                         }
 
-                        Text(
-                            text = "Preparation Steps",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Preparation Steps",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            if (voiceStepsEnabled) {
+                                TextButton(onClick = {
+                                    val fullScript = openRecipe.steps.mapIndexed { i, s -> "Step ${i + 1}. $s" }.joinToString(" ")
+                                    speakStep(fullScript)
+                                }) {
+                                    Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp).padding(end = 4.dp))
+                                    Text(text = "Read All")
+                                }
+                            }
+                        }
+
                         openRecipe.steps.forEachIndexed { idx, step ->
-                            ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "${idx + 1}. $step",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(14.dp)
-                                )
+                            AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. $step",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (voiceStepsEnabled) {
+                                        IconButton(
+                                            onClick = { speakStep("Step ${idx + 1}. $step") },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.VolumeUp,
+                                                contentDescription = "Speak step ${idx + 1}",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun scaleIngredientQuantity(ingredient: String, multiplier: Int): String {
+    if (multiplier <= 1) return ingredient
+    val regex = Regex("""^(\d+(?:\.\d+)?|\d+/\d+)(\s+.*)$""")
+    val match = regex.find(ingredient.trim()) ?: return ingredient
+    val numToken = match.groupValues[1]
+    val rest = match.groupValues[2]
+    val base = if ("/" in numToken) {
+        val parts = numToken.split("/")
+        val a = parts.getOrNull(0)?.toDoubleOrNull() ?: return ingredient
+        val b = parts.getOrNull(1)?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: return ingredient
+        a / b
+    } else {
+        numToken.toDoubleOrNull() ?: return ingredient
+    }
+    val scaled = base * multiplier
+    val formatted = if (scaled % 1.0 == 0.0) {
+        scaled.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", scaled).trimEnd('0').trimEnd('.')
+    }
+    return "$formatted$rest"
+}
+
+@Composable
+private fun RecipeCardItem(
+    recipe: RecipeItem,
+    showImages: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AdaptiveCard(
+        modifier = modifier,
+        onClick = onClick,
+        applyDefaultPadding = false
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (showImages && recipe.imageUrl.isNotBlank()) {
+                AsyncImage(
+                    model = recipe.imageUrl,
+                    contentDescription = recipe.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (compact) 115.dp else 155.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.padding(if (compact) 10.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = recipe.title,
+                    style = if (compact) MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    else MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    maxLines = if (compact) 2 else 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BadgeChip(icon = Icons.Rounded.Schedule, text = "${recipe.prepMinutes} min")
+                    if (!compact) {
+                        BadgeChip(icon = Icons.Rounded.LocalFireDepartment, text = "${recipe.calories} kcal")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun vibrateTimerComplete(context: Context) {
+    runCatching {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator?.hasVibrator() == true) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(450L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                vibrator.vibrate(450L)
             }
         }
     }

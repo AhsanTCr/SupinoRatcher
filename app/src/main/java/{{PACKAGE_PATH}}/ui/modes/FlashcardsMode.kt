@@ -5,6 +5,8 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
+import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -22,12 +24,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,7 +42,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,14 +58,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
-import {{PACKAGE_NAME}}.utils.AppFeatureConfig
+import kotlinx.coroutines.delay
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.InsightsTracker
+import {{PACKAGE_NAME}}.engine.UniversalItem
+import {{PACKAGE_NAME}}.engine.UserContentRepository
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
 import {{PACKAGE_NAME}}.utils.LocalStore
 import {{PACKAGE_NAME}}.utils.RemoteDataHelper
 import {{PACKAGE_NAME}}.utils.loadStringSet
 import {{PACKAGE_NAME}}.utils.saveStringSet
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 
 private const val KEY_CUSTOM_CARDS = "flashcards_custom_items"
@@ -71,9 +84,11 @@ data class FlashcardItem(
 )
 
 /**
- * Mode 14: FLASHCARDS_STUDY
- * Interactive study deck app with 3D Y-axis card flip animation, Mastered vs Practice Again
- * progress bar, custom card creator, and optional remote JSON import from {{APP_DATA_URL}}.
+ * Mode 14: FLASHCARDS_STUDY (V4.5)
+ * Extras:
+ * - `flashcard_tts_pronounce`: Boolean (TextToSpeech speak front/back button)
+ * - `flashcard_auto_flip_sec`: Int (0 = manual, > 0 auto-flips after N seconds)
+ * - `flashcard_show_hints`: Boolean (hint preview chip on front side)
  */
 @Composable
 fun FlashcardsMode(
@@ -81,14 +96,48 @@ fun FlashcardsMode(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val customItems by UserContentRepository.itemsFlow.collectAsState()
     val density = LocalDensity.current.density
 
+    val ttsPronounce = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("flashcard_tts_pronounce", true)
+    }
+    val autoFlipSec = remember(blueprint.modeExtrasJson) {
+        blueprint.extraInt("flashcard_auto_flip_sec", 0).coerceIn(0, 60)
+    }
+    val showHints = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("flashcard_show_hints", true)
+    }
+
+    var ttsReady by remember { mutableStateOf(false) }
+    val tts = remember(context) {
+        var instance: TextToSpeech? = null
+        runCatching {
+            instance = TextToSpeech(context.applicationContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    runCatching { instance?.language = Locale.getDefault() }
+                    ttsReady = true
+                }
+            }
+        }
+        instance
+    }
+    DisposableEffect(tts) {
+        onDispose {
+            runCatching {
+                tts?.stop()
+                tts?.shutdown()
+            }
+        }
+    }
+
     var remoteCards by remember { mutableStateOf<List<FlashcardItem>>(emptyList()) }
-    var customCards by remember { mutableStateOf(loadCustomFlashcards(context)) }
     var masteredIds by remember { mutableStateOf(loadStringSet(context, KEY_MASTERED_CARDS)) }
     var selectedDeck by remember { mutableStateOf("All") }
     var currentIndex by remember { mutableIntStateOf(0) }
     var isFlipped by remember { mutableStateOf(false) }
+    var hintRevealed by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(dataUrl) {
@@ -97,9 +146,18 @@ fun FlashcardsMode(
         if (fetched.isNotEmpty()) remoteCards = fetched
     }
 
-    val allCards = remember(remoteCards, customCards) {
-        val base = if (remoteCards.isNotEmpty()) remoteCards else starterFlashcards()
-        customCards + base
+    val allCards = remember(remoteCards, customItems) {
+        val fallback = (if (remoteCards.isNotEmpty()) remoteCards else starterFlashcards()).map {
+            UniversalItem(id = it.id, title = it.front, subtitle = it.back, category = it.deck, mode = "FLASHCARDS")
+        }
+        UserContentRepository.getItemsForMode("FLASHCARDS", fallback).map { u ->
+            FlashcardItem(
+                id = u.id,
+                deck = u.category.ifBlank { "Study" },
+                front = u.title,
+                back = u.subtitle.ifBlank { u.body }
+            )
+        }
     }
 
     val decks = remember(allCards) {
@@ -116,6 +174,12 @@ fun FlashcardsMode(
     val masteredInDeck = remember(deckCards, masteredIds) { deckCards.count { it.id in masteredIds } }
     val progress = if (deckCards.isEmpty()) 0f else masteredInDeck.toFloat() / deckCards.size.toFloat()
 
+    LaunchedEffect(safeIndex, selectedDeck, isFlipped, autoFlipSec) {
+        if (autoFlipSec <= 0 || isFlipped || currentCard == null) return@LaunchedEffect
+        delay(autoFlipSec * 1000L)
+        isFlipped = true
+    }
+
     val rotation by animateFloatAsState(
         targetValue = if (isFlipped) 180f else 0f,
         animationSpec = tween(durationMillis = 400),
@@ -125,7 +189,7 @@ fun FlashcardsMode(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         floatingActionButton = {
-            if (AppFeatureConfig.ALLOW_USER_ADD_ITEMS) {
+            if (blueprint.showFabAddButton && blueprint.allowUserAddItems) {
                 FloatingActionButton(onClick = { showAddDialog = true }) {
                     Icon(Icons.Rounded.Add, contentDescription = "Create flashcard")
                 }
@@ -139,22 +203,26 @@ fun FlashcardsMode(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                decks.forEach { deck ->
-                    FilterChip(
-                        selected = selectedDeck == deck,
-                        onClick = {
-                            selectedDeck = deck
-                            currentIndex = 0
-                            isFlipped = false
-                        },
-                        label = { Text(text = deck) }
-                    )
+            if (blueprint.showCategoryChips) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    decks.forEach { deck ->
+                        FilterChip(
+                            selected = selectedDeck == deck,
+                            onClick = {
+                                selectedDeck = deck
+                                currentIndex = 0
+                                isFlipped = false
+                                hintRevealed = false
+                                InsightsTracker.recordCategoryView(deck)
+                            },
+                            label = { Text(text = deck) }
+                        )
+                    }
                 }
             }
 
@@ -168,7 +236,7 @@ fun FlashcardsMode(
                         style = MaterialTheme.typography.labelLarge
                     )
                     Text(
-                        text = "${(progress * 100).toInt()}%",
+                        text = if (autoFlipSec > 0) "Auto-flip ${autoFlipSec}s · ${(progress * 100).toInt()}%" else "${(progress * 100).toInt()}%",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -184,17 +252,18 @@ fun FlashcardsMode(
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    ThemedSurfaceCard(
+                    AdaptiveCard(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(290.dp)
+                            .height(300.dp)
                             .graphicsLayer {
                                 rotationY = rotation
                                 cameraDistance = 12f * density
                             }
                             .clickable {
                                 isFlipped = !isFlipped
-                                triggerFlashcardHaptic(context, isStrong = false)
+                                InsightsTracker.recordItemClick(currentCard.deck)
+                                triggerFlashcardHaptic(context, isStrong = false, enabled = blueprint.enableHapticsSound)
                             },
                         containerColor = if (rotation <= 90f) {
                             MaterialTheme.colorScheme.surfaceContainerHigh
@@ -202,40 +271,83 @@ fun FlashcardsMode(
                             MaterialTheme.colorScheme.primaryContainer
                         }
                     ) {
-                        Column(
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(24.dp)
                                 .graphicsLayer {
                                     rotationY = if (rotation > 90f) 180f else 0f
-                                },
-                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                }
                         ) {
-                            Text(
-                                text = if (rotation <= 90f) "${currentCard.deck} · QUESTION" else "ANSWER",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (rotation <= 90f) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                            if (ttsPronounce) {
+                                IconButton(
+                                    onClick = {
+                                        val text = if (rotation <= 90f) currentCard.front else currentCard.back
+                                        if (tts != null && ttsReady) {
+                                            runCatching { tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentCard.id) }
+                                        } else {
+                                            Toast.makeText(context, "Voice reader initializing...", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VolumeUp,
+                                        contentDescription = "Pronounce card",
+                                        tint = if (rotation <= 90f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                 }
-                            )
-                            Text(
-                                text = if (rotation <= 90f) currentCard.front else currentCard.back,
-                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-                                textAlign = TextAlign.Center,
-                                color = if (rotation <= 90f) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = if (rotation <= 90f) "${currentCard.deck} · QUESTION" else "ANSWER",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (rotation <= 90f) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                    }
+                                )
+                                Text(
+                                    text = if (rotation <= 90f) currentCard.front else currentCard.back,
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    textAlign = TextAlign.Center,
+                                    color = if (rotation <= 90f) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    }
+                                )
+                                if (showHints && rotation <= 90f) {
+                                    AssistChip(
+                                        onClick = { hintRevealed = !hintRevealed },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Lightbulb, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = {
+                                            val cleanBack = currentCard.back.trim()
+                                            val hintText = if (hintRevealed && cleanBack.isNotEmpty()) {
+                                                val preview = cleanBack.split(" ").firstOrNull().orEmpty().take(5)
+                                                "Hint: \"$preview…\" (${cleanBack.length} chars)"
+                                            } else {
+                                                "Tap for Hint"
+                                            }
+                                            Text(text = hintText, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    )
                                 }
-                            )
-                            Text(
-                                text = if (isMastered) "✓ Mastered · Tap to flip" else "Tap card to flip",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                                Text(
+                                    text = if (isMastered) "✓ Mastered · Tap to flip" else "Tap card to flip",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -252,6 +364,7 @@ fun FlashcardsMode(
                             masteredIds = updated
                             saveStringSet(context, KEY_MASTERED_CARDS, updated)
                             isFlipped = false
+                            hintRevealed = false
                             currentIndex = (safeIndex + 1) % deckCards.size
                         },
                         modifier = Modifier.weight(1f)
@@ -270,8 +383,9 @@ fun FlashcardsMode(
                             val updated = masteredIds + currentCard.id
                             masteredIds = updated
                             saveStringSet(context, KEY_MASTERED_CARDS, updated)
-                            triggerFlashcardHaptic(context, isStrong = true)
+                            triggerFlashcardHaptic(context, isStrong = true, enabled = blueprint.enableHapticsSound)
                             isFlipped = false
+                            hintRevealed = false
                             currentIndex = (safeIndex + 1) % deckCards.size
                         },
                         modifier = Modifier.weight(1f)
@@ -328,18 +442,19 @@ fun FlashcardsMode(
                 Button(
                     onClick = {
                         if (front.isBlank() || back.isBlank()) return@Button
-                        val newCard = FlashcardItem(
-                            id = UUID.randomUUID().toString(),
-                            deck = deck.trim().ifBlank { "Custom" },
-                            front = front.trim(),
-                            back = back.trim()
+                        UserContentRepository.addItem(
+                            UniversalItem(
+                                id = UUID.randomUUID().toString(),
+                                title = front.trim(),
+                                subtitle = back.trim(),
+                                category = deck.trim().ifBlank { "Custom" },
+                                mode = "FLASHCARDS"
+                            )
                         )
-                        val updated = listOf(newCard) + customCards
-                        customCards = updated
-                        saveCustomFlashcards(context, updated)
                         selectedDeck = "All"
                         currentIndex = 0
                         isFlipped = false
+                        hintRevealed = false
                         showAddDialog = false
                     }
                 ) {
@@ -371,6 +486,7 @@ private suspend fun fetchRemoteFlashcards(url: String): List<FlashcardItem> {
     return result
 }
 
+@Suppress("unused")
 private fun loadCustomFlashcards(context: Context): List<FlashcardItem> {
     val array = LocalStore.getJsonArray(context, KEY_CUSTOM_CARDS)
     val items = mutableListOf<FlashcardItem>()
@@ -388,6 +504,7 @@ private fun loadCustomFlashcards(context: Context): List<FlashcardItem> {
     return items
 }
 
+@Suppress("unused")
 private fun saveCustomFlashcards(context: Context, cards: List<FlashcardItem>) {
     val array = JSONArray()
     cards.forEach { c ->
@@ -404,8 +521,8 @@ private fun saveCustomFlashcards(context: Context, cards: List<FlashcardItem>) {
 }
 
 @Suppress("DEPRECATION")
-private fun triggerFlashcardHaptic(context: Context, isStrong: Boolean) {
-    if (!AppFeatureConfig.ENABLE_HAPTICS_SOUND) return
+private fun triggerFlashcardHaptic(context: Context, isStrong: Boolean, enabled: Boolean) {
+    if (!enabled) return
     val durationMs = if (isStrong) 65L else 20L
     runCatching {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

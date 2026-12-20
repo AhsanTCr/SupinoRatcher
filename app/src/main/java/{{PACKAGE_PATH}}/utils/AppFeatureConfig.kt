@@ -3,8 +3,9 @@ package {{PACKAGE_NAME}}.utils
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.UserContentRepository
 import org.json.JSONArray
-import org.json.JSONObject
 import java.util.Locale
 
 enum class GestureSide {
@@ -33,123 +34,112 @@ enum class FontPersonality {
 }
 
 /**
- * Centralized, safe-parsed build-time configuration engine for all 20 modes,
- * visual skins, brand headers, typography, legal links, and inline seed data.
- *
- * Every placeholder falls back gracefully to a smart default whenever blank
- * or left unreplaced (containing "{{" / "}}").
+ * Compatibility facade delegating directly to the reactive [AppBlueprint] engine
+ * and [UserContentRepository] so all 20 modes reflect live Owner Studio overrides
+ * automatically without breaking any existing property signatures.
  */
 object AppFeatureConfig {
 
-    // -------------------------------------------------------------------------
     // 1. Video & Media Gestures / Controls
-    // -------------------------------------------------------------------------
-    val BRIGHTNESS_GESTURE_SIDE: GestureSide = parseGestureSide(
-        raw = "{{BRIGHTNESS_GESTURE_SIDE}}",
-        default = GestureSide.LEFT
-    )
+    val BRIGHTNESS_GESTURE_SIDE: GestureSide
+        get() = parseGestureSide(AppBlueprint.state.brightnessGestureSide, GestureSide.LEFT)
 
-    val VOLUME_GESTURE_SIDE: GestureSide = run {
-        val requested = parseGestureSide(
-            raw = "{{VOLUME_GESTURE_SIDE}}",
-            default = GestureSide.RIGHT
-        )
-        // Guard against gesture collision if both resolve to the same active half.
-        if (requested != GestureSide.NONE && requested == BRIGHTNESS_GESTURE_SIDE) {
-            GestureSide.NONE
-        } else {
-            requested
-        }
-    }
+    val VOLUME_GESTURE_SIDE: GestureSide
+        get() = parseGestureSide(AppBlueprint.state.volumeGestureSide, GestureSide.RIGHT)
 
-    val DOUBLE_TAP_SEEK_SEC: Int = parseIntAllowed(
-        raw = "{{DOUBLE_TAP_SEEK_SEC}}",
-        allowed = setOf(0, 5, 10, 15),
-        default = 10
-    )
+    val DOUBLE_TAP_SEEK_SEC: Int
+        get() = AppBlueprint.state.doubleTapSeekSec
 
-    val ENABLE_SPEED_CONTROL: Boolean = parseBoolean("{{ENABLE_SPEED_CONTROL}}", default = true)
+    val ENABLE_SPEED_CONTROL: Boolean
+        get() = AppBlueprint.state.enableSpeedControl
 
-    // -------------------------------------------------------------------------
     // 2. WebView Controls
-    // -------------------------------------------------------------------------
-    val ENABLE_AD_BLOCKER: Boolean = parseBoolean("{{ENABLE_AD_BLOCKER}}", default = true)
-    val ENABLE_PULL_REFRESH: Boolean = parseBoolean("{{ENABLE_PULL_REFRESH}}", default = true)
-    val SHOW_WEB_CONTROLS: Boolean = parseBoolean("{{SHOW_WEB_CONTROLS}}", default = true)
+    val ENABLE_AD_BLOCKER: Boolean
+        get() = AppBlueprint.state.enableAdBlocker
 
-    // -------------------------------------------------------------------------
+    val ENABLE_PULL_REFRESH: Boolean
+        get() = AppBlueprint.state.enablePullRefresh
+
+    val SHOW_WEB_CONTROLS: Boolean
+        get() = AppBlueprint.state.showWebControls
+
     // 3. Layout, Interaction & Localization
-    // -------------------------------------------------------------------------
-    val GRID_COLUMNS: Int = parseIntClamped("{{GRID_COLUMNS}}", min = 1, max = 3, default = 2)
-    val CARD_CORNER_DP: Int = parseIntClamped("{{CARD_CORNER_DP}}", min = 4, max = 32, default = 18)
-    val SHOW_SEARCH_BAR: Boolean = parseBoolean("{{SHOW_SEARCH_BAR}}", default = true)
-    val ALLOW_USER_ADD_ITEMS: Boolean = parseBoolean("{{ALLOW_USER_ADD_ITEMS}}", default = true)
-    val QUIZ_TIMER_SECONDS: Int = parseIntAllowed(
-        raw = "{{QUIZ_TIMER_SECONDS}}",
-        allowed = setOf(0, 15, 30, 60),
-        default = 20
-    )
-    val ENABLE_HAPTICS_SOUND: Boolean = parseBoolean("{{ENABLE_HAPTICS_SOUND}}", default = true)
-    val CURRENCY_SYMBOL: String = parseString("{{CURRENCY_SYMBOL}}", default = "Rs")
+    val GRID_COLUMNS: Int
+        get() = AppBlueprint.state.effectiveGridColumns()
 
-    // -------------------------------------------------------------------------
+    val CARD_CORNER_DP: Int
+        get() = AppBlueprint.state.cardCornerDp
+
+    val SHOW_SEARCH_BAR: Boolean
+        get() = AppBlueprint.state.showSearchBar
+
+    val ALLOW_USER_ADD_ITEMS: Boolean
+        get() = AppBlueprint.state.allowUserAddItems && AppBlueprint.state.showFabAddButton
+
+    val QUIZ_TIMER_SECONDS: Int
+        get() = AppBlueprint.state.quizTimerSeconds
+
+    val ENABLE_HAPTICS_SOUND: Boolean
+        get() = AppBlueprint.state.enableHapticsSound
+
+    val CURRENCY_SYMBOL: String
+        get() = AppBlueprint.state.currencySymbol
+
     // 4. Custom Bottom Navigation Labels
-    // -------------------------------------------------------------------------
-    val CUSTOM_HOME_TAB: String = parseString("{{CUSTOM_HOME_TAB}}", default = "Home")
-    val CUSTOM_EXTRA_TAB: String? = parseOptionalString("{{CUSTOM_EXTRA_TAB}}")
-    val CUSTOM_SETTINGS_TAB: String = parseString("{{CUSTOM_SETTINGS_TAB}}", default = "Settings")
+    val CUSTOM_HOME_TAB: String
+        get() = AppBlueprint.state.customHomeTab
 
-    // -------------------------------------------------------------------------
+    val CUSTOM_EXTRA_TAB: String?
+        get() = AppBlueprint.state.customExtraTab.takeIf { it.isNotBlank() }
+
+    val CUSTOM_SETTINGS_TAB: String
+        get() = AppBlueprint.state.customSettingsTab
+
     // 5. White-Label Brand Identity & Layout Morphing
-    // -------------------------------------------------------------------------
-    val UI_SKIN: UiSkin = parseUiSkin("{{UI_SKIN}}")
-    val HEADER_STYLE: HeaderStyle = parseHeaderStyle("{{HEADER_STYLE}}")
-    val FONT_STYLE: FontPersonality = parseFontPersonality("{{FONT_STYLE}}")
-    val ICON_BG_COLOR: Color = parseHexColor("{{ICON_BG_HEX}}", Color(0xFF6750A4))
+    val UI_SKIN: UiSkin
+        get() = parseUiSkin(AppBlueprint.state.uiSkin)
 
-    val BRAND_TAGLINE: String? = parseOptionalString("{{BRAND_TAGLINE}}")
-    val DEVELOPER_NAME: String = parseString("{{DEVELOPER_NAME}}", default = "{{APP_NAME}} Team")
-        .let { if (it.contains("{{") || it.contains("}}")) "App Studio" else it }
-    val SOCIAL_URL: String? = parseOptionalUrl("{{SOCIAL_URL}}")
-    val CONTACT_EMAIL: String? = parseOptionalString("{{CONTACT_EMAIL}}")
-        ?.takeIf { it.contains('@') }
-    val PRIVACY_URL: String? = parseOptionalUrl("{{PRIVACY_URL}}")
+    val HEADER_STYLE: HeaderStyle
+        get() = parseHeaderStyle(AppBlueprint.state.headerStyle)
 
-    // Raw triple-quoted string safely holds inline JSON without breaking Kotlin string syntax.
-    private val RAW_INITIAL_ITEMS_JSON: String = """{{INITIAL_ITEMS_JSON}}"""
+    val FONT_STYLE: FontPersonality
+        get() = parseFontPersonality(AppBlueprint.state.fontStyle)
 
-    // -------------------------------------------------------------------------
+    val ICON_BG_COLOR: Color
+        get() = parseHexColor(AppBlueprint.state.iconBgHex, Color(0xFF6750A4))
+
+    val BRAND_TAGLINE: String?
+        get() = AppBlueprint.state.brandTagline.takeIf { it.isNotBlank() }
+
+    val DEVELOPER_NAME: String
+        get() = AppBlueprint.state.developerName
+
+    val SOCIAL_URL: String?
+        get() = AppBlueprint.state.socialUrl.takeIf { it.isNotBlank() }
+
+    val CONTACT_EMAIL: String?
+        get() = AppBlueprint.state.contactEmail.takeIf { it.contains('@') }
+
+    val PRIVACY_URL: String?
+        get() = AppBlueprint.state.privacyUrl.takeIf { it.isNotBlank() }
+
     // Shared Convenience Helpers
-    // -------------------------------------------------------------------------
     val cardShape: RoundedCornerShape
         get() = RoundedCornerShape(CARD_CORNER_DP.dp)
 
     fun formatCurrency(amount: Double, decimals: Int = 2): String {
+        val symbol = CURRENCY_SYMBOL
         val pattern = if (decimals <= 0) "%,.0f" else "%,.${decimals}f"
         val formatted = String.format(Locale.US, pattern, amount)
-        val sep = if (CURRENCY_SYMBOL.length > 1) " " else ""
-        return "$CURRENCY_SYMBOL$sep$formatted"
+        val sep = if (symbol.length > 1) " " else ""
+        return "$symbol$sep$formatted"
     }
 
     fun resolveExtraTabLabel(defaultLabel: String): String =
         CUSTOM_EXTRA_TAB?.takeIf { it.isNotBlank() } ?: defaultLabel
 
-    fun parseInitialJsonArray(vararg wrapperKeys: String): JSONArray? {
-        val trimmed = RAW_INITIAL_ITEMS_JSON.trim()
-        if (trimmed.isBlank() || trimmed.contains("{{") || trimmed.contains("}}")) {
-            return null
-        }
-        if (trimmed.startsWith("[")) {
-            return runCatching { JSONArray(trimmed) }.getOrNull()
-        }
-        if (trimmed.startsWith("{")) {
-            val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
-            for (key in wrapperKeys) {
-                obj.optJSONArray(key)?.let { return it }
-            }
-        }
-        return null
-    }
+    fun parseInitialJsonArray(vararg wrapperKeys: String): JSONArray? =
+        UserContentRepository.parseRawBuildArray(*wrapperKeys)
 
     fun parseHexColor(rawHex: String, fallback: Color): Color {
         val cleaned = rawHex.trim()
@@ -165,95 +155,36 @@ object AppFeatureConfig {
         }.getOrDefault(fallback)
     }
 
-    private fun isUnreplaced(raw: String): Boolean {
-        val t = raw.trim()
-        return t.isEmpty() || (t.contains("{{") && t.contains("}}"))
-    }
-
-    private fun parseString(raw: String, default: String): String {
-        val t = raw.trim()
-        return if (isUnreplaced(t)) default else t
-    }
-
-    private fun parseOptionalString(raw: String): String? {
-        val t = raw.trim()
-        return if (isUnreplaced(t)) null else t
-    }
-
-    private fun parseOptionalUrl(raw: String): String? {
-        val t = parseOptionalString(raw) ?: return null
-        val candidate = if (t.contains("://")) t else "https://$t"
-        return candidate.takeIf {
-            it.startsWith("https://", ignoreCase = true) ||
-                it.startsWith("http://", ignoreCase = true)
-        }
-    }
-
-    private fun parseBoolean(raw: String, default: Boolean): Boolean {
-        val t = raw.trim()
-        if (isUnreplaced(t)) return default
-        return when (t.lowercase(Locale.ROOT)) {
-            "true", "1", "yes", "on" -> true
-            "false", "0", "no", "off" -> false
-            else -> default
-        }
-    }
-
-    private fun parseIntClamped(raw: String, min: Int, max: Int, default: Int): Int {
-        val t = raw.trim()
-        if (isUnreplaced(t)) return default
-        return t.toIntOrNull()?.coerceIn(min, max) ?: default
-    }
-
-    private fun parseIntAllowed(raw: String, allowed: Set<Int>, default: Int): Int {
-        val t = raw.trim()
-        if (isUnreplaced(t)) return default
-        val parsed = t.toIntOrNull() ?: return default
-        return if (parsed in allowed) parsed else default
-    }
-
-    private fun parseGestureSide(raw: String, default: GestureSide): GestureSide {
-        val t = raw.trim()
-        if (isUnreplaced(t)) return default
-        return when (t.uppercase(Locale.ROOT)) {
+    private fun parseGestureSide(raw: String, default: GestureSide): GestureSide =
+        when (raw.trim().uppercase(Locale.ROOT)) {
             "LEFT" -> GestureSide.LEFT
             "RIGHT" -> GestureSide.RIGHT
             "NONE", "OFF", "DISABLED" -> GestureSide.NONE
             else -> default
         }
-    }
 
-    private fun parseUiSkin(raw: String): UiSkin {
-        val t = raw.trim()
-        if (isUnreplaced(t)) return UiSkin.SOFT_ELEVATED
-        return when (t.uppercase(Locale.ROOT)) {
+    private fun parseUiSkin(raw: String): UiSkin =
+        when (raw.trim().uppercase(Locale.ROOT)) {
             "CLEAN_FLAT" -> UiSkin.CLEAN_FLAT
             "SOFT_ELEVATED" -> UiSkin.SOFT_ELEVATED
             "GLASS_MODERN" -> UiSkin.GLASS_MODERN
             "BOLD_CONTRAST" -> UiSkin.BOLD_CONTRAST
             else -> UiSkin.SOFT_ELEVATED
         }
-    }
 
-    private fun parseHeaderStyle(raw: String): HeaderStyle {
-        val t = raw.trim()
-        if (isUnreplaced(t)) return HeaderStyle.COMPACT_LOGO
-        return when (t.uppercase(Locale.ROOT)) {
+    private fun parseHeaderStyle(raw: String): HeaderStyle =
+        when (raw.trim().uppercase(Locale.ROOT)) {
             "COMPACT_LOGO" -> HeaderStyle.COMPACT_LOGO
             "HERO_GREETING" -> HeaderStyle.HERO_GREETING
             "CENTER_MINIMAL" -> HeaderStyle.CENTER_MINIMAL
             else -> HeaderStyle.COMPACT_LOGO
         }
-    }
 
-    private fun parseFontPersonality(raw: String): FontPersonality {
-        val t = raw.trim()
-        if (isUnreplaced(t)) return FontPersonality.MODERN_SANS
-        return when (t.uppercase(Locale.ROOT)) {
+    private fun parseFontPersonality(raw: String): FontPersonality =
+        when (raw.trim().uppercase(Locale.ROOT)) {
             "MODERN_SANS", "SANS" -> FontPersonality.MODERN_SANS
             "EDITORIAL_SERIF", "SERIF" -> FontPersonality.EDITORIAL_SERIF
             "TECH_MONO", "MONO" -> FontPersonality.TECH_MONO
             else -> FontPersonality.MODERN_SANS
         }
-    }
 }

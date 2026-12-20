@@ -103,12 +103,21 @@ object QrEncoder {
         return if (bestMask in 0..7) bestMatrix else null
     }
 
-    fun renderBitmap(matrix: Array<BooleanArray>, pixelSize: Int = 720, quietZone: Int = 4): Bitmap {
+    fun renderBitmap(
+        matrix: Array<BooleanArray>,
+        pixelSize: Int = 720,
+        quietZone: Int = 4,
+        foregroundColor: Int = AndroidColor.BLACK,
+        backgroundColor: Int = AndroidColor.WHITE,
+        roundedDots: Boolean = false
+    ): Bitmap {
         val count = matrix.size + quietZone * 2
         val scale = (pixelSize / count).coerceAtLeast(1)
         val outputSize = count * scale
         val bitmap = Bitmap.createBitmap(outputSize, outputSize, Bitmap.Config.ARGB_8888)
-        val pixels = IntArray(outputSize * outputSize) { AndroidColor.WHITE }
+        val pixels = IntArray(outputSize * outputSize) { backgroundColor }
+        val center = scale / 2f
+        val radiusSq = (scale * 0.44f) * (scale * 0.44f)
 
         for (row in matrix.indices) {
             val rArr = matrix[row]
@@ -116,10 +125,22 @@ object QrEncoder {
                 if (rArr[col]) {
                     val startX = (col + quietZone) * scale
                     val startY = (row + quietZone) * scale
+                    val inFinder = (row < 7 && col < 7) ||
+                        (row < 7 && col >= matrix.size - 7) ||
+                        (row >= matrix.size - 7 && col < 7)
                     for (dy in 0 until scale) {
                         val rowOffset = (startY + dy) * outputSize + startX
+                        val dyf = (dy + 0.5f) - center
                         for (dx in 0 until scale) {
-                            pixels[rowOffset + dx] = AndroidColor.BLACK
+                            val drawPixel = if (roundedDots && !inFinder) {
+                                val dxf = (dx + 0.5f) - center
+                                (dxf * dxf + dyf * dyf) <= radiusSq
+                            } else {
+                                true
+                            }
+                            if (drawPixel) {
+                                pixels[rowOffset + dx] = foregroundColor
+                            }
                         }
                     }
                 }

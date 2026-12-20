@@ -33,10 +33,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,14 +70,20 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.InsightsTracker
 import {{PACKAGE_NAME}}.utils.AppFeatureConfig
 import {{PACKAGE_NAME}}.utils.openExternalUriSafely
 import {{PACKAGE_NAME}}.utils.openUrlSafely
+import {{PACKAGE_NAME}}.utils.shareText
 import java.io.ByteArrayInputStream
 import java.util.Locale
 
 private const val MOBILE_CHROME_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+private const val DESKTOP_CHROME_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 private val IN_APP_SCHEMES = setOf("http", "https", "about", "data", "blob")
 
@@ -120,15 +133,22 @@ private fun isAdHost(host: String): Boolean {
 fun SmartWebView(
     url: String,
     modifier: Modifier = Modifier,
-    showControls: Boolean = AppFeatureConfig.SHOW_WEB_CONTROLS,
-    enableAdBlocker: Boolean = AppFeatureConfig.ENABLE_AD_BLOCKER,
-    enablePullRefresh: Boolean = AppFeatureConfig.ENABLE_PULL_REFRESH
+    showControls: Boolean = AppBlueprint.state.showWebControls,
+    enableAdBlocker: Boolean = AppBlueprint.state.enableAdBlocker,
+    enablePullRefresh: Boolean = AppBlueprint.state.enablePullRefresh,
+    enableDesktopMode: Boolean = AppBlueprint.state.enableDesktopMode,
+    chromeStyle: String = "APP_MODE",
+    darkFilter: Boolean = false,
+    customJs: String = "",
+    allowZoom: Boolean = true,
+    progressStyle: String = "TOP_LINE"
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findHostingActivity() }
     val sanitizedUrl = remember(url) { sanitizeWebViewUrl(url) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var desktopMode by remember(enableDesktopMode) { mutableStateOf(enableDesktopMode) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -136,6 +156,17 @@ fun SmartWebView(
     var canGoForward by remember { mutableStateOf(false) }
     var currentUrl by remember(sanitizedUrl) { mutableStateOf(sanitizedUrl.orEmpty()) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(desktopMode, allowZoom) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        wv.settings.userAgentString = if (desktopMode) DESKTOP_CHROME_USER_AGENT else MOBILE_CHROME_USER_AGENT
+        wv.settings.useWideViewPort = true
+        wv.settings.loadWithOverviewMode = true
+        wv.settings.setSupportZoom(allowZoom)
+        wv.settings.builtInZoomControls = allowZoom
+        wv.settings.displayZoomControls = false
+        wv.reload()
+    }
 
     var customVideoView by remember { mutableStateOf<View?>(null) }
     var customVideoCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -246,7 +277,10 @@ fun SmartWebView(
                         mediaPlaybackRequiresUserGesture = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         cacheMode = WebSettings.LOAD_DEFAULT
-                        userAgentString = MOBILE_CHROME_USER_AGENT
+                        setSupportZoom(allowZoom)
+                        builtInZoomControls = allowZoom
+                        displayZoomControls = false
+                        userAgentString = if (desktopMode) DESKTOP_CHROME_USER_AGENT else MOBILE_CHROME_USER_AGENT
                     }
 
                     webChromeClient = object : WebChromeClient() {
@@ -306,6 +340,21 @@ fun SmartWebView(
                             if (!url.isNullOrBlank()) currentUrl = url
                             canGoBack = view?.canGoBack() == true
                             canGoForward = view?.canGoForward() == true
+                            if (darkFilter && view != null) {
+                                val darkCssJs = """
+                                    (function(){
+                                      var id='supino-dark-filter';
+                                      if(document.getElementById(id)) return;
+                                      var s=document.createElement('style'); s.id=id;
+                                      s.innerHTML='html{filter:invert(0.92) hue-rotate(180deg)!important;background:#121212!important;} img,video,picture,canvas{filter:invert(1) hue-rotate(180deg)!important;}';
+                                      document.head.appendChild(s);
+                                    })();
+                                """.trimIndent()
+                                view.evaluateJavascript(darkCssJs, null)
+                            }
+                            if (customJs.isNotBlank() && view != null) {
+                                view.evaluateJavascript(customJs, null)
+                            }
                         }
 
                         override fun doUpdateVisitedHistory(
@@ -358,7 +407,46 @@ fun SmartWebView(
         )
     }
 
+    val normalizedChrome = chromeStyle.uppercase(Locale.ROOT)
+    val normalizedProgress = progressStyle.uppercase(Locale.ROOT)
+    val currentHost = remember(currentUrl) {
+        runCatching { android.net.Uri.parse(currentUrl).host.orEmpty() }.getOrDefault("")
+    }
+    val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
+
     Column(modifier = modifier.fillMaxSize()) {
+        if (normalizedChrome == "MINI_BROWSER" && customVideoView == null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isHttps) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "HTTPS",
+                            tint = Color(0xFF2E7D32),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = currentHost.ifBlank { sanitizedUrl },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -380,17 +468,23 @@ fun SmartWebView(
                 webViewContent()
             }
 
-            AnimatedVisibility(
-                visible = isLoading && loadProgress in 0..99,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-            ) {
-                LinearProgressIndicator(
-                    progress = { loadProgress / 100f },
-                    modifier = Modifier.fillMaxWidth()
+            if (normalizedProgress == "TOP_LINE") {
+                AnimatedVisibility(
+                    visible = isLoading && loadProgress in 0..99,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                ) {
+                    LinearProgressIndicator(
+                        progress = { loadProgress / 100f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else if (normalizedProgress == "CENTER_SPINNER" && isLoading && loadProgress in 0..99) {
+                CircularProgressIndicator(
+                    modifier = Modifier.align(Alignment.Center)
                 )
             }
 
@@ -507,6 +601,30 @@ fun SmartWebView(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Reload"
+                        )
+                    }
+                    FilterChip(
+                        selected = desktopMode,
+                        onClick = { desktopMode = !desktopMode },
+                        label = { Text(if (desktopMode) "Desktop" else "Mobile", style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (desktopMode) Icons.Rounded.DesktopWindows else Icons.Rounded.PhoneAndroid,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                    IconButton(
+                        onClick = {
+                            val shareUrl = currentUrl.ifBlank { sanitizedUrl }
+                            InsightsTracker.recordShare()
+                            context.shareText(shareUrl, "Share Page")
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share"
                         )
                     }
                     IconButton(

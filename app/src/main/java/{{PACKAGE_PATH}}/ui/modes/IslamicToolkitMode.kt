@@ -5,6 +5,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -27,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -61,8 +64,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
-import {{PACKAGE_NAME}}.utils.AppFeatureConfig
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.AutomationEngine
+import {{PACKAGE_NAME}}.engine.StreakMilestoneDialog
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
 import {{PACKAGE_NAME}}.utils.LocalStore
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -71,6 +76,7 @@ import kotlin.math.sin
 private const val KEY_TASBEEH_COUNT = "islamic_tasbeeh_count"
 private const val KEY_TASBEEH_TOTAL = "islamic_tasbeeh_total"
 private const val KEY_TASBEEH_TARGET = "islamic_tasbeeh_target"
+private const val KEY_TASBEEH_ROUNDS = "islamic_tasbeeh_rounds"
 
 private data class DuaItem(
     val id: String,
@@ -83,32 +89,83 @@ private data class DuaItem(
 )
 
 /**
- * Mode 15: ISLAMIC_TOOLKIT
- * 3-tab Islamic companion:
- * 1. Digital Tasbeeh with haptics, presets (33/99/100/Custom), and persistent total
- * 2. Masnoon Azkar (Morning & Evening Duas with Arabic, transliteration, English/Urdu)
- * 3. Real-time Qibla Compass using SensorManager toward Makkah (21.4225° N, 39.8262° E)
+ * Mode 15: ISLAMIC_TOOLKIT (V4.5 + V5.0)
+ * Extras:
+ * - `islamic_tasbeeh_sound`: Boolean (soft ToneGenerator click on count)
+ * - `islamic_show_qibla`: Boolean (shows/hides Qibla tab)
+ * - `islamic_show_azkar`: Boolean (shows/hides Azkar tab)
+ * - `islamic_hijri_banner`: Boolean (displays Hijri calendar date header)
  */
 @Composable
 fun IslamicToolkitMode(
     modifier: Modifier = Modifier
 ) {
-    val tabs = listOf("Tasbeeh", "Azkar", "Qibla")
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val showAzkar = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("islamic_show_azkar", true)
+    }
+    val showQibla = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("islamic_show_qibla", true)
+    }
+    val showHijriBanner = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("islamic_hijri_banner", true)
+    }
+    val hijriLabel = remember { AutomationEngine.currentHijriDateLabel() }
+
+    val tabs = remember(showAzkar, showQibla) {
+        buildList {
+            add("Tasbeeh")
+            if (showAzkar) add("Azkar")
+            if (showQibla) add("Qibla")
+        }
+    }
     var selectedTab by remember { mutableIntStateOf(0) }
+    val safeTabIndex = selectedTab.coerceIn(0, tabs.lastIndex.coerceAtLeast(0))
+    val activeTab = tabs.getOrNull(safeTabIndex) ?: "Tasbeeh"
 
     Column(modifier = modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = selectedTab) {
-            tabs.forEachIndexed { idx, label ->
-                Tab(
-                    selected = selectedTab == idx,
-                    onClick = { selectedTab = idx },
-                    text = { Text(text = label) }
-                )
+        if (showHijriBanner) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarMonth,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = hijriLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
             }
         }
-        when (selectedTab) {
-            0 -> DigitalTasbeehTab(modifier = Modifier.weight(1f))
-            1 -> MasnoonAzkarTab(modifier = Modifier.weight(1f))
+
+        if (tabs.size > 1) {
+            TabRow(selectedTabIndex = safeTabIndex) {
+                tabs.forEachIndexed { idx, label ->
+                    Tab(
+                        selected = safeTabIndex == idx,
+                        onClick = { selectedTab = idx },
+                        text = { Text(text = label) }
+                    )
+                }
+            }
+        }
+
+        when (activeTab) {
+            "Tasbeeh" -> DigitalTasbeehTab(modifier = Modifier.weight(1f))
+            "Azkar" -> MasnoonAzkarTab(modifier = Modifier.weight(1f))
             else -> QiblaCompassTab(modifier = Modifier.weight(1f))
         }
     }
@@ -117,18 +174,62 @@ fun IslamicToolkitMode(
 @Composable
 private fun DigitalTasbeehTab(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val tasbeehSound = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("islamic_tasbeeh_sound", true)
+    }
+
+    val toneGen = remember {
+        runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 65) }.getOrNull()
+    }
+    DisposableEffect(toneGen) {
+        onDispose { runCatching { toneGen?.release() } }
+    }
+
     var count by remember { mutableIntStateOf(LocalStore.getInt(context, KEY_TASBEEH_COUNT, 0)) }
     var total by remember { mutableIntStateOf(LocalStore.getInt(context, KEY_TASBEEH_TOTAL, 0)) }
-    var target by remember { mutableIntStateOf(LocalStore.getInt(context, KEY_TASBEEH_TARGET, 33)) }
+    var roundsCompleted by remember { mutableIntStateOf(LocalStore.getInt(context, KEY_TASBEEH_ROUNDS, 0)) }
+    var target by remember(blueprint.defaultTasbeehTarget) {
+        mutableIntStateOf(LocalStore.getInt(context, KEY_TASBEEH_TARGET, blueprint.defaultTasbeehTarget))
+    }
     var showCustomTarget by remember { mutableStateOf(false) }
+    var milestoneToCelebrate by remember { mutableStateOf<Int?>(null) }
 
     fun increment() {
         val next = count + 1
+        val completedRound = target > 0 && next == target
         count = if (target > 0 && next > target) 1 else next
         total += 1
         LocalStore.putInt(context, KEY_TASBEEH_COUNT, count)
         LocalStore.putInt(context, KEY_TASBEEH_TOTAL, total)
-        triggerHaptic(context, reachedTarget = (target > 0 && count == target))
+
+        if (completedRound) {
+            roundsCompleted += 1
+            LocalStore.putInt(context, KEY_TASBEEH_ROUNDS, roundsCompleted)
+            if (AutomationEngine.isStreakMilestone(roundsCompleted, blueprint)) {
+                milestoneToCelebrate = roundsCompleted
+            }
+        }
+
+        if (blueprint.enableHapticsSound) {
+            triggerHaptic(context, reachedTarget = completedRound)
+            if (tasbeehSound) {
+                runCatching {
+                    toneGen?.startTone(
+                        if (completedRound) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_BEEP,
+                        if (completedRound) 90 else 32
+                    )
+                }
+            }
+        }
+    }
+
+    if (milestoneToCelebrate != null) {
+        StreakMilestoneDialog(
+            streakDays = milestoneToCelebrate ?: 7,
+            subtitle = "You completed $milestoneToCelebrate Tasbeeh rounds! May your dhikr be blessed.",
+            onDismiss = { milestoneToCelebrate = null }
+        )
     }
 
     Column(
@@ -138,7 +239,6 @@ private fun DigitalTasbeehTab(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Target preset chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -162,7 +262,6 @@ private fun DigitalTasbeehTab(modifier: Modifier = Modifier) {
             )
         }
 
-        // Big tactile tap circle
         Surface(
             modifier = Modifier
                 .size(230.dp)
@@ -195,17 +294,15 @@ private fun DigitalTasbeehTab(modifier: Modifier = Modifier) {
             }
         }
 
-        ThemedSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
                     Text(
-                        text = "Lifetime Total",
+                        text = "Lifetime Total · $roundsCompleted rounds",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -298,13 +395,9 @@ private fun MasnoonAzkarTab(modifier: Modifier = Modifier) {
             contentPadding = PaddingValues(bottom = 16.dp)
         ) {
             items(filtered, key = { it.id }) { dua ->
-                ThemedSurfaceCard(
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
@@ -358,8 +451,6 @@ private fun QiblaCompassTab(modifier: Modifier = Modifier) {
     var azimuthDeg by remember { mutableFloatStateOf(0f) }
     var sensorAvailable by remember { mutableStateOf(true) }
 
-    // Bearing from a default reference latitude/longitude toward Kaaba (21.4225° N, 39.8262° E).
-    // Uses approximate center bearing; users can also calibrate relative to North.
     val makkahLat = 21.4225
     val makkahLon = 39.8262
     val userLat = 24.8607
@@ -444,7 +535,6 @@ private fun QiblaCompassTab(modifier: Modifier = Modifier) {
                 drawCircle(color = dialColor, radius = radius - 6f, style = Stroke(width = 8f))
                 drawCircle(color = primaryColor.copy(alpha = 0.08f), radius = radius - 14f)
 
-                // Rotate needle toward Makkah relative to current heading
                 rotate(degrees = needleRotation, pivot = center) {
                     val arrow = Path().apply {
                         moveTo(center.x, center.y - radius + 28f)
@@ -487,7 +577,6 @@ private fun computeQiblaBearing(lat1: Double, lon1: Double, lat2: Double, lon2: 
 
 @Suppress("DEPRECATION")
 private fun triggerHaptic(context: Context, reachedTarget: Boolean) {
-    if (!AppFeatureConfig.ENABLE_HAPTICS_SOUND) return
     val durationMs = if (reachedTarget) 140L else 28L
     runCatching {
         val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

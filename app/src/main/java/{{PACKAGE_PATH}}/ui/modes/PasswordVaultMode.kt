@@ -2,6 +2,7 @@ package {{PACKAGE_NAME}}.ui.modes
 
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -34,21 +35,28 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
-import {{PACKAGE_NAME}}.utils.AppFeatureConfig
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
+import {{PACKAGE_NAME}}.ui.components.BespokeEmptyState
 import {{PACKAGE_NAME}}.utils.LocalStore
 import {{PACKAGE_NAME}}.utils.VaultCrypto
 import {{PACKAGE_NAME}}.utils.copyToClipboard
@@ -68,22 +76,65 @@ data class VaultEntry(
 )
 
 /**
- * Mode 12: PASSWORD_VAULT
+ * Mode 12: PASSWORD_VAULT (V4.0)
  * Offline PIN-protected locker backed by Android Keystore AES-256-GCM encryption.
- * Includes first-time 4-digit PIN setup, unlock screen, strong password generator,
- * and 1-tap username/password copy.
+ * Extras:
+ * - `vault_pin_length`: Int (`4` or `6`, default `4`)
+ * - `vault_auto_lock_sec`: Int (`0` immediate on pause, `60`, `300`; default `0`)
+ * - `vault_gen_length`: Int (default `16`, clamped `8..32`)
  */
 @Composable
 fun PasswordVaultMode(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+
+    val pinLength = remember(blueprint.modeExtrasJson) {
+        if (blueprint.extraInt("vault_pin_length", 4) == 6) 6 else 4
+    }
+    val autoLockSec = remember(blueprint.modeExtrasJson) {
+        blueprint.extraInt("vault_auto_lock_sec", 0).coerceAtLeast(0)
+    }
+    val defaultGenLength = remember(blueprint.modeExtrasJson) {
+        blueprint.extraInt("vault_gen_length", 16).coerceIn(8, 32)
+    }
+
     var hasPin by remember { mutableStateOf(VaultCrypto.hasPin(context)) }
     var isUnlocked by remember { mutableStateOf(false) }
+    var pausedAtMs by remember { mutableLongStateOf(0L) }
+
+    DisposableEffect(lifecycleOwner, autoLockSec, isUnlocked) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (!isUnlocked) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    pausedAtMs = System.currentTimeMillis()
+                    if (autoLockSec == 0) {
+                        isUnlocked = false
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (autoLockSec > 0 && pausedAtMs > 0L) {
+                        val elapsedMs = System.currentTimeMillis() - pausedAtMs
+                        if (elapsedMs >= autoLockSec * 1000L) {
+                            isUnlocked = false
+                        }
+                        pausedAtMs = 0L
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     if (!hasPin || !isUnlocked) {
         VaultPinGate(
             isSetupMode = !hasPin,
+            requiredLength = pinLength,
             onSuccess = { pin ->
                 if (!hasPin) {
                     VaultCrypto.setPin(context, pin)
@@ -108,7 +159,7 @@ fun PasswordVaultMode(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         floatingActionButton = {
-            if (AppFeatureConfig.ALLOW_USER_ADD_ITEMS) {
+            if (blueprint.showFabAddButton && blueprint.allowUserAddItems) {
                 FloatingActionButton(onClick = { showAddDialog = true }) {
                     Icon(Icons.Rounded.Add, contentDescription = "Add secret")
                 }
@@ -127,10 +178,17 @@ fun PasswordVaultMode(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Encrypted Vault (${entries.size})",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                Column {
+                    Text(
+                        text = "Encrypted Vault (${entries.size})",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = if (autoLockSec == 0) "Auto-lock: Immediate" else "Auto-lock: ${autoLockSec}s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 OutlinedButton(onClick = { isUnlocked = false }) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
@@ -144,29 +202,11 @@ fun PasswordVaultMode(
             }
 
             if (entries.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Text(
-                        text = "Your vault is empty",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                    Text(
-                        text = "All secrets are encrypted with Android Keystore AES-256-GCM.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    BespokeEmptyState(
+                        icon = Icons.Rounded.Lock,
+                        titleOverride = "Your Vault Is Empty",
+                        subtitleOverride = "All secrets are encrypted offline with Android Keystore AES-256-GCM."
                     )
                 }
             } else {
@@ -179,13 +219,9 @@ fun PasswordVaultMode(
                 ) {
                     items(entries, key = { it.id }) { item ->
                         val isVisible = item.id in revealedIds
-                        ThemedSurfaceCard(
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
@@ -226,10 +262,12 @@ fun PasswordVaultMode(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        IconButton(
-                                            onClick = { context.copyToClipboard("Username", item.username) }
-                                        ) {
-                                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy username", modifier = Modifier.size(16.dp))
+                                        if (blueprint.showCopyButton) {
+                                            IconButton(
+                                                onClick = { context.copyToClipboard("Username", item.username) }
+                                            ) {
+                                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy username", modifier = Modifier.size(16.dp))
+                                            }
                                         }
                                     }
                                 }
@@ -244,10 +282,12 @@ fun PasswordVaultMode(
                                         style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                                         modifier = Modifier.weight(1f)
                                     )
-                                    IconButton(
-                                        onClick = { context.copyToClipboard("Password", item.secret) }
-                                    ) {
-                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy password", modifier = Modifier.size(16.dp))
+                                    if (blueprint.showCopyButton) {
+                                        IconButton(
+                                            onClick = { context.copyToClipboard("Password", item.secret) }
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy password", modifier = Modifier.size(16.dp))
+                                        }
                                     }
                                 }
 
@@ -271,7 +311,7 @@ fun PasswordVaultMode(
         var username by remember { mutableStateOf("") }
         var secret by remember { mutableStateOf("") }
         var notes by remember { mutableStateOf("") }
-        var genLength by remember { mutableFloatStateOf(16f) }
+        var genLength by remember(defaultGenLength) { mutableFloatStateOf(defaultGenLength.toFloat()) }
         var useNumbers by remember { mutableStateOf(true) }
         var useSymbols by remember { mutableStateOf(true) }
 
@@ -367,6 +407,7 @@ fun PasswordVaultMode(
 @Composable
 private fun VaultPinGate(
     isSetupMode: Boolean,
+    requiredLength: Int,
     onSuccess: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -389,14 +430,14 @@ private fun VaultPinGate(
             modifier = Modifier.size(56.dp)
         )
         Text(
-            text = if (isSetupMode) "Create 4-Digit Vault PIN" else "Unlock Password Vault",
+            text = if (isSetupMode) "Create $requiredLength-Digit Vault PIN" else "Unlock Password Vault",
             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
         )
         Text(
             text = if (isSetupMode) {
                 "Your secrets are encrypted offline with Android Keystore AES-256-GCM."
             } else {
-                "Enter your 4-digit PIN to decrypt saved entries."
+                "Enter your vault PIN to decrypt saved entries."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -404,12 +445,12 @@ private fun VaultPinGate(
         OutlinedTextField(
             value = pinInput,
             onValueChange = {
-                if (it.length <= 4 && it.all(Char::isDigit)) {
+                if (it.length <= 6 && it.all(Char::isDigit)) {
                     pinInput = it
                     errorText = null
                 }
             },
-            label = { Text(text = "4-Digit PIN") },
+            label = { Text(text = if (isSetupMode) "$requiredLength-Digit PIN" else "Vault PIN") },
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             singleLine = true,
@@ -419,7 +460,7 @@ private fun VaultPinGate(
             OutlinedTextField(
                 value = confirmPin,
                 onValueChange = {
-                    if (it.length <= 4 && it.all(Char::isDigit)) {
+                    if (it.length <= 6 && it.all(Char::isDigit)) {
                         confirmPin = it
                         errorText = null
                     }
@@ -440,17 +481,21 @@ private fun VaultPinGate(
         }
         Button(
             onClick = {
-                if (pinInput.length != 4) {
-                    errorText = "PIN must be 4 digits."
-                    return@Button
-                }
                 if (isSetupMode) {
+                    if (pinInput.length != requiredLength) {
+                        errorText = "PIN must be $requiredLength digits."
+                        return@Button
+                    }
                     if (pinInput != confirmPin) {
                         errorText = "PINs do not match."
                         return@Button
                     }
                     onSuccess(pinInput)
                 } else {
+                    if (pinInput.length < 4) {
+                        errorText = "Enter your PIN."
+                        return@Button
+                    }
                     if (VaultCrypto.verifyPin(context, pinInput)) {
                         onSuccess(pinInput)
                     } else {

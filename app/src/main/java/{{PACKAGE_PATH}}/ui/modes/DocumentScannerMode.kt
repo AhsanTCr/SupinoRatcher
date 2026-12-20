@@ -3,7 +3,11 @@ package {{PACKAGE_NAME}}.ui.modes
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
@@ -11,7 +15,9 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
@@ -33,6 +40,7 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +48,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +62,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.InsightsTracker
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
+import {{PACKAGE_NAME}}.ui.components.BespokeEmptyState
 import {{PACKAGE_NAME}}.utils.openFileViaProvider
 import {{PACKAGE_NAME}}.utils.shareFileViaProvider
 import kotlinx.coroutines.Dispatchers
@@ -61,11 +73,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 /**
- * Mode 8: DOCUMENT_SCANNER
+ * Mode 8: DOCUMENT_SCANNER (V4.0)
  * Multi-image to PDF converter powered by native android.graphics.pdf.PdfDocument.
- * Pick multiple gallery images, reorder/remove pages, export PDF, and share/open via FileProvider.
+ * Extras:
+ * - `scanner_default_filter`: "ORIGINAL" | "MAGIC_COLOR" | "BW"
+ * - `pdf_footer_text`: Optional footer stamped onto every generated PDF page
  */
 @Composable
 fun DocumentScannerMode(
@@ -73,10 +88,25 @@ fun DocumentScannerMode(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+
+    val defaultFilter = remember(blueprint.modeExtrasJson) {
+        when (blueprint.extraString("scanner_default_filter", "ORIGINAL").uppercase(Locale.ROOT)) {
+            "MAGIC_COLOR" -> "MAGIC_COLOR"
+            "BW" -> "BW"
+            else -> "ORIGINAL"
+        }
+    }
+    val footerText = remember(blueprint.modeExtrasJson) {
+        blueprint.extraString("pdf_footer_text", "")
+    }
+
     var pageUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var fileName by remember { mutableStateOf("Scanned_Document") }
+    var selectedFilter by remember(defaultFilter) { mutableStateOf(defaultFilter) }
     var isExporting by remember { mutableStateOf(false) }
     var generatedPdf by remember { mutableStateOf<File?>(null) }
+    var savedPdfs by remember { mutableStateOf(listSavedScanPdfs(context)) }
 
     val multiPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
@@ -114,6 +144,42 @@ fun DocumentScannerMode(
             modifier = Modifier.fillMaxWidth()
         )
 
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Scan Filter",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "ORIGINAL" to "Original",
+                    "MAGIC_COLOR" to "Magic Color",
+                    "BW" to "B&W Scan"
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = selectedFilter == key,
+                        onClick = {
+                            selectedFilter = key
+                            generatedPdf = null
+                        },
+                        label = { Text(text = label) }
+                    )
+                }
+            }
+            if (footerText.isNotBlank()) {
+                Text(
+                    text = "PDF Footer: $footerText",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -141,10 +207,18 @@ fun DocumentScannerMode(
                     if (pageUris.isEmpty() || isExporting) return@Button
                     isExporting = true
                     scope.launch {
-                        val file = buildPdfFromImages(context, pageUris, fileName)
+                        val file = buildPdfFromImages(
+                            context = context,
+                            uris = pageUris,
+                            rawFileName = fileName,
+                            filterMode = selectedFilter,
+                            footerText = footerText
+                        )
                         isExporting = false
                         if (file != null) {
                             generatedPdf = file
+                            savedPdfs = listSavedScanPdfs(context)
+                            InsightsTracker.recordItemClick("DocumentScanner")
                             Toast.makeText(context, "PDF created (${pageUris.size} pages)!", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "Failed to generate PDF.", Toast.LENGTH_SHORT).show()
@@ -177,13 +251,8 @@ fun DocumentScannerMode(
 
         val readyFile = generatedPdf
         if (readyFile != null && readyFile.exists()) {
-            ThemedSurfaceCard(
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "${readyFile.name} (${readyFile.length() / 1024} KB)",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
@@ -193,27 +262,20 @@ fun DocumentScannerMode(
                             onClick = { context.openFileViaProvider(readyFile, "application/pdf") },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .size(16.dp)
-                            )
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.padding(end = 6.dp).size(16.dp))
                             Text(text = "Open")
                         }
-                        Button(
-                            onClick = { context.shareFileViaProvider(readyFile, "application/pdf", "Share PDF") },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .size(16.dp)
-                            )
-                            Text(text = "Share PDF")
+                        if (blueprint.showShareButton) {
+                            Button(
+                                onClick = {
+                                    InsightsTracker.recordShare()
+                                    context.shareFileViaProvider(readyFile, "application/pdf", "Share PDF")
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.padding(end = 6.dp).size(16.dp))
+                                Text(text = "Share PDF")
+                            }
                         }
                     }
                 }
@@ -221,28 +283,51 @@ fun DocumentScannerMode(
         }
 
         if (pageUris.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Description,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(48.dp)
-                )
+            if (savedPdfs.isEmpty()) {
+                Box(modifier = Modifier.weight(1f)) {
+                    BespokeEmptyState(
+                        titleOverride = "No Pages Selected Yet",
+                        subtitleOverride = "Tap Add Photos to combine images into a crisp multi-page PDF.",
+                        icon = Icons.Rounded.Description
+                    )
+                }
+            } else {
                 Text(
-                    text = "No pages selected yet",
-                    style = MaterialTheme.typography.titleMedium
+                    text = "Saved PDFs (${savedPdfs.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                 )
-                Text(
-                    text = "Tap Add Photos to combine images into a crisp multi-page PDF.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    itemsIndexed(savedPdfs, key = { _, f -> f.absolutePath }) { _, pdfFile ->
+                        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pdfFile.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text("${pdfFile.length() / 1024} KB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton(onClick = { context.openFileViaProvider(pdfFile, "application/pdf") }) {
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = "Open")
+                                }
+                                if (blueprint.showShareButton) {
+                                    IconButton(onClick = {
+                                        InsightsTracker.recordShare()
+                                        context.shareFileViaProvider(pdfFile, "application/pdf", "Share PDF")
+                                    }) {
+                                        Icon(Icons.Rounded.Share, contentDescription = "Share")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         } else {
             Text(
@@ -257,13 +342,11 @@ fun DocumentScannerMode(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 itemsIndexed(pageUris, key = { index, uri -> "${index}_${uri}" }) { idx, uri ->
-                    ThemedSurfaceCard(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(10.dp),
+                                .padding(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -281,7 +364,11 @@ fun DocumentScannerMode(
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                                 )
                                 Text(
-                                    text = "A4 Portrait · Fit to page",
+                                    text = "A4 Portrait · ${when (selectedFilter) {
+                                        "MAGIC_COLOR" -> "Magic Color"
+                                        "BW" -> "B&W Scan"
+                                        else -> "Original"
+                                    }}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -318,19 +405,73 @@ fun DocumentScannerMode(
     }
 }
 
+private fun listSavedScanPdfs(context: Context): List<File> {
+    val dir = File(context.cacheDir, "scans")
+    if (!dir.exists()) return emptyList()
+    return dir.listFiles { f -> f.isFile && f.extension.equals("pdf", ignoreCase = true) }
+        ?.sortedByDescending { it.lastModified() }
+        .orEmpty()
+}
+
 private suspend fun buildPdfFromImages(
     context: Context,
     uris: List<Uri>,
-    rawFileName: String
+    rawFileName: String,
+    filterMode: String,
+    footerText: String
 ): File? = withContext(Dispatchers.IO) {
     val safeName = rawFileName.trim()
         .replace(Regex("[^a-zA-Z0-9_-]"), "_")
         .ifBlank { "Scanned_Document" }
-    val outputFile = File(context.cacheDir, "$safeName.pdf")
+    val dir = File(context.cacheDir, "scans").apply { mkdirs() }
+    val outputFile = File(dir, "$safeName.pdf")
     val pdf = PdfDocument()
     val pageWidth = 595
     val pageHeight = 842
     val margin = 24f
+    val footerReserve = if (footerText.isNotBlank()) 24f else 0f
+
+    val filterPaint: Paint? = when (filterMode) {
+        "BW" -> {
+            val matrix = ColorMatrix().apply { setSaturation(0f) }
+            val contrast = 1.45f
+            val shift = (-0.5f * contrast + 0.5f) * 255f
+            matrix.postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, shift,
+                        0f, contrast, 0f, 0f, shift,
+                        0f, 0f, contrast, 0f, shift,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) }
+        }
+        "MAGIC_COLOR" -> {
+            val matrix = ColorMatrix().apply { setSaturation(1.22f) }
+            val contrast = 1.24f
+            val shift = (-0.5f * contrast + 0.5f) * 255f + 14f
+            matrix.postConcat(
+                ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, shift,
+                        0f, contrast, 0f, 0f, shift,
+                        0f, 0f, contrast, 0f, shift,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            Paint().apply { colorFilter = ColorMatrixColorFilter(matrix) }
+        }
+        else -> null
+    }
+
+    val footerPaint = Paint().apply {
+        color = AndroidColor.rgb(110, 110, 110)
+        textSize = 10f
+        isAntiAlias = true
+    }
 
     val success = runCatching {
         uris.forEachIndexed { index, uri ->
@@ -341,13 +482,20 @@ private suspend fun buildPdfFromImages(
             canvas.drawColor(AndroidColor.WHITE)
 
             val availW = pageWidth - margin * 2
-            val availH = pageHeight - margin * 2
+            val availH = pageHeight - margin * 2 - footerReserve
             val scale = minOf(availW / bitmap.width.toFloat(), availH / bitmap.height.toFloat())
             val drawW = bitmap.width * scale
             val drawH = bitmap.height * scale
             val left = (pageWidth - drawW) / 2f
-            val top = (pageHeight - drawH) / 2f
-            canvas.drawBitmap(bitmap, null, RectF(left, top, left + drawW, top + drawH), null)
+            val top = margin + (availH - drawH) / 2f
+            canvas.drawBitmap(bitmap, null, RectF(left, top, left + drawW, top + drawH), filterPaint)
+
+            if (footerText.isNotBlank()) {
+                val stamp = "$footerText  ·  Page ${index + 1}/${uris.size}"
+                val textWidth = footerPaint.measureText(stamp)
+                canvas.drawText(stamp, (pageWidth - textWidth) / 2f, pageHeight - 14f, footerPaint)
+            }
+
             pdf.finishPage(page)
             bitmap.recycle()
         }

@@ -1,40 +1,64 @@
 package {{PACKAGE_NAME}}.ui.navigation
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.LibraryBooks
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mosque
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Newspaper
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ShoppingCart
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.Web
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
-import {{PACKAGE_NAME}}.ui.components.AppTopBar
-import {{PACKAGE_NAME}}.ui.components.OfflineBanner
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.ScreenTabConfig
+import {{PACKAGE_NAME}}.ui.components.GlobalCommandSearchDialog
+import {{PACKAGE_NAME}}.ui.components.NotificationInboxSheet
+import {{PACKAGE_NAME}}.ui.components.QuickAssistFab
 import {{PACKAGE_NAME}}.ui.components.SmartWebView
+import {{PACKAGE_NAME}}.ui.studio.OwnerStudioScreen
+import {{PACKAGE_NAME}}.utils.NotificationInbox
+import {{PACKAGE_NAME}}.utils.ProfileManager
 import {{PACKAGE_NAME}}.ui.modes.AudioPlayerMode
 import {{PACKAGE_NAME}}.ui.modes.CalculatorSuiteMode
 import {{PACKAGE_NAME}}.ui.modes.CatalogStoreMode
@@ -61,10 +85,9 @@ import {{PACKAGE_NAME}}.ui.screens.GalleryCardsScreen
 import {{PACKAGE_NAME}}.ui.screens.NotesListScreen
 import {{PACKAGE_NAME}}.ui.screens.ScreenType
 import {{PACKAGE_NAME}}.ui.screens.SettingsScreen
-import {{PACKAGE_NAME}}.utils.AppFeatureConfig
 import {{PACKAGE_NAME}}.utils.rememberIsOnline
+import java.util.Locale
 
-private const val NAV_STYLE = "{{NAV_STYLE}}"
 private const val RAW_APP_MODE = "{{APP_MODE}}"
 private const val APP_DATA_URL = "{{APP_DATA_URL}}"
 private const val WHATSAPP_NUMBER = "{{WHATSAPP_NUMBER}}"
@@ -92,11 +115,18 @@ private val SUPPORTED_MODES = setOf(
     "HABIT_FITNESS",
     "EVENT_COUNTDOWN",
     "CATALOG_STORE",
-    "DASHBOARD"
+    "DASHBOARD",
+    "SETTINGS",
+    "NOTES",
+    "FAVORITES",
+    "STATS",
+    "HISTORY",
+    "BOOKMARKS",
+    "CART"
 )
 
 private fun resolvedAppMode(): String {
-    val cleaned = RAW_APP_MODE.trim().uppercase()
+    val cleaned = RAW_APP_MODE.trim().uppercase(Locale.ROOT)
     return when {
         cleaned in SUPPORTED_MODES -> cleaned
         ENABLE_WEBVIEW -> "WEBVIEW"
@@ -104,330 +134,347 @@ private fun resolvedAppMode(): String {
     }
 }
 
-private fun defaultAppScreens(appMode: String): List<AppScreenConfig> {
-    val extraTab = when (appMode) {
-        "QUOTES", "GALLERY" -> AppScreenConfig(
-            route = "extra",
-            title = AppFeatureConfig.resolveExtraTabLabel("Favorites"),
-            icon = Icons.Rounded.Favorite,
-            type = ScreenType.GALLERY_CARDS
-        )
-        "QUIZ" -> AppScreenConfig(
-            route = "extra",
-            title = AppFeatureConfig.resolveExtraTabLabel("Stats"),
-            icon = Icons.Rounded.EmojiEvents,
-            type = ScreenType.GALLERY_CARDS
-        )
-        "EXPENSE_TRACKER", "QR_SCANNER" -> AppScreenConfig(
-            route = "extra",
-            title = AppFeatureConfig.resolveExtraTabLabel("History"),
-            icon = Icons.Rounded.History,
-            type = ScreenType.NOTES_LIST
-        )
-        "NEWS_BLOG" -> AppScreenConfig(
-            route = "extra",
-            title = AppFeatureConfig.resolveExtraTabLabel("Bookmarks"),
-            icon = Icons.Rounded.Bookmark,
-            type = ScreenType.GALLERY_CARDS
-        )
-        "CATALOG_STORE" -> AppScreenConfig(
-            route = "extra",
-            title = AppFeatureConfig.resolveExtraTabLabel("Cart"),
-            icon = Icons.Rounded.ShoppingCart,
-            type = ScreenType.GALLERY_CARDS
-        )
-        else -> AppScreenConfig(
-            route = "extra",
-            title = AppFeatureConfig.resolveExtraTabLabel("Notes"),
-            icon = Icons.Rounded.Checklist,
-            type = ScreenType.NOTES_LIST
-        )
-    }
-
-    val homeType = when (appMode) {
-        "WEBVIEW" -> ScreenType.WEBVIEW
-        "GALLERY" -> ScreenType.GALLERY_CARDS
-        else -> ScreenType.DASHBOARD
-    }
-
-    return listOf(
-        AppScreenConfig(
-            route = "home",
-            title = AppFeatureConfig.CUSTOM_HOME_TAB,
-            icon = Icons.Rounded.Home,
-            type = homeType,
-            url = APP_URL
-        ),
-        extraTab,
-        AppScreenConfig(
-            route = "settings",
-            title = AppFeatureConfig.CUSTOM_SETTINGS_TAB,
-            icon = Icons.Rounded.Settings,
-            type = ScreenType.SETTINGS
-        )
-    )
-}
-
-private data class ResolvedScreens(
-    val screens: List<AppScreenConfig>,
-    val isCustom: Boolean
+private data class ResolvedTabEntry(
+    val tab: ShellTab,
+    val mode: String,
+    val url: String = "",
+    val dataUrl: String = "",
+    val isExtraSlot: Boolean = false,
+    val legacyCustomScreen: AppScreenConfig? = null
 )
 
-private fun buildAppScreens(appMode: String): ResolvedScreens {
-    val customScreens: List<AppScreenConfig> = listOfNotNull(
+private fun resolveExtraTabInfo(
+    appMode: String,
+    customExtraLabel: String
+): Triple<String, ImageVector, String> {
+    fun label(default: String) = customExtraLabel.trim().ifBlank { default }
+    return when (appMode) {
+        "QUOTES", "GALLERY" -> Triple(label("Favorites"), Icons.Rounded.Favorite, "FAVORITES")
+        "QUIZ" -> Triple(label("Stats"), Icons.Rounded.EmojiEvents, "STATS")
+        "EXPENSE_TRACKER", "QR_SCANNER" -> Triple(label("History"), Icons.Rounded.History, "HISTORY")
+        "NEWS_BLOG" -> Triple(label("Bookmarks"), Icons.Rounded.Bookmark, "BOOKMARKS")
+        "CATALOG_STORE" -> Triple(label("Cart"), Icons.Rounded.ShoppingCart, "CART")
+        else -> Triple(label("Notes"), Icons.Rounded.Checklist, "NOTES")
+    }
+}
+
+private fun buildResolvedEntries(
+    appMode: String,
+    customTabs: List<ScreenTabConfig>,
+    customHomeLabel: String,
+    customExtraLabel: String,
+    customSettingsLabel: String
+): List<ResolvedTabEntry> {
+    // 1. Highest precedence: SCREENS_CONFIG_JSON (1–5 dynamic mode tabs)
+    if (customTabs.isNotEmpty()) {
+        return customTabs.mapIndexed { idx, cfg ->
+            val modeUpper = cfg.mode.uppercase(Locale.ROOT).let {
+                if (it in SUPPORTED_MODES) it else "DASHBOARD"
+            }
+            val icon = resolveTabIcon(cfg.iconName, modeUpper)
+            ResolvedTabEntry(
+                tab = ShellTab(
+                    id = "cfg_${idx}_$modeUpper",
+                    title = cfg.title,
+                    icon = icon,
+                    isSettings = modeUpper == "SETTINGS"
+                ),
+                mode = modeUpper,
+                url = cfg.url.ifBlank { APP_URL },
+                dataUrl = cfg.dataUrl.ifBlank { APP_DATA_URL }
+            )
+        }
+    }
+
+    // 2. Legacy {{CUSTOM_SCREENS_CODE}} hook (kept 100% intact)
+    val legacyCustomScreens: List<AppScreenConfig> = listOfNotNull(
         {{CUSTOM_SCREENS_CODE}}
     )
-    return if (customScreens.isNotEmpty()) {
-        ResolvedScreens(screens = customScreens, isCustom = true)
-    } else {
-        ResolvedScreens(screens = defaultAppScreens(appMode), isCustom = false)
+    if (legacyCustomScreens.isNotEmpty()) {
+        return legacyCustomScreens.mapIndexed { idx, sc ->
+            ResolvedTabEntry(
+                tab = ShellTab(
+                    id = "legacy_${idx}_${sc.route}",
+                    title = sc.title,
+                    icon = sc.icon,
+                    isSettings = sc.type == ScreenType.SETTINGS
+                ),
+                mode = sc.type.name,
+                url = sc.url.ifBlank { APP_URL },
+                dataUrl = APP_DATA_URL,
+                legacyCustomScreen = sc
+            )
+        }
     }
+
+    // 3. Default mode-aware 3-tab setup using CUSTOM_HOME_TAB / CUSTOM_EXTRA_TAB / CUSTOM_SETTINGS_TAB
+    val (extraTitle, extraIcon, extraMode) = resolveExtraTabInfo(appMode, customExtraLabel)
+    return listOf(
+        ResolvedTabEntry(
+            tab = ShellTab(
+                id = "home",
+                title = customHomeLabel.trim().ifBlank { "Home" },
+                icon = Icons.Rounded.Home
+            ),
+            mode = appMode,
+            url = APP_URL,
+            dataUrl = APP_DATA_URL
+        ),
+        ResolvedTabEntry(
+            tab = ShellTab(
+                id = "extra",
+                title = extraTitle,
+                icon = extraIcon
+            ),
+            mode = extraMode,
+            url = APP_URL,
+            dataUrl = APP_DATA_URL,
+            isExtraSlot = true
+        ),
+        ResolvedTabEntry(
+            tab = ShellTab(
+                id = "settings",
+                title = customSettingsLabel.trim().ifBlank { "Settings" },
+                icon = Icons.Rounded.Settings,
+                isSettings = true
+            ),
+            mode = "SETTINGS"
+        )
+    )
 }
 
 @Composable
 fun AppNavigation() {
     val isOnline by rememberIsOnline()
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    val profileState by ProfileManager.stateFlow.collectAsState()
+    val inboxList by NotificationInbox.notificationsFlow.collectAsState()
+    val unreadNotificationsCount = remember(inboxList) { inboxList.count { !it.isRead } }
+
     val appMode = remember { resolvedAppMode() }
-    val useBottomBar = NAV_STYLE.trim().equals("BOTTOM_BAR", ignoreCase = true)
-    val resolvedScreens = remember(appMode) { buildAppScreens(appMode) }
-    val screens = resolvedScreens.screens
-    val hasCustomScreens = resolvedScreens.isCustom
-    val settingsConfig = remember(screens) {
-        screens.firstOrNull { it.type == ScreenType.SETTINGS }
-            ?: AppScreenConfig(
-                route = "settings",
-                title = AppFeatureConfig.CUSTOM_SETTINGS_TAB,
-                icon = Icons.Rounded.Settings,
-                type = ScreenType.SETTINGS
-            )
+    val snackbarHostState = remember { SnackbarHostState() }
+    var showOwnerStudio by remember { mutableStateOf(false) }
+    var showCommandSearch by remember { mutableStateOf(false) }
+    var showNotificationInbox by remember { mutableStateOf(false) }
+
+    if (showOwnerStudio) {
+        OwnerStudioScreen(onClose = { showOwnerStudio = false })
+        return
     }
 
-    if (useBottomBar) {
-        val navController = rememberNavController()
-        val backStackEntry by navController.currentBackStackEntryAsState()
-        val currentDestination = backStackEntry?.destination
-        val currentScreen = screens.firstOrNull { screen ->
-            currentDestination?.hierarchy?.any { it.route == screen.route } == true
-        } ?: screens.first()
+    val customTabs = remember(blueprint.screensConfigJson) { blueprint.parsedScreenTabs() }
+    val entries = remember(
+        appMode,
+        customTabs,
+        blueprint.customHomeTab,
+        blueprint.customExtraTab,
+        blueprint.customSettingsTab
+    ) {
+        buildResolvedEntries(
+            appMode = appMode,
+            customTabs = customTabs,
+            customHomeLabel = blueprint.customHomeTab,
+            customExtraLabel = blueprint.customExtraTab,
+            customSettingsLabel = blueprint.customSettingsTab
+        )
+    }
 
-        fun navigateToRoute(route: String) {
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
+    val backStack = remember(entries) { mutableStateListOf(0) }
+    val selectedIndex = backStack.lastOrNull()?.coerceIn(0, entries.lastIndex.coerceAtLeast(0)) ?: 0
+    val canGoBack = backStack.size > 1
+
+    fun selectTab(index: Int) {
+        val target = index.coerceIn(0, entries.lastIndex.coerceAtLeast(0))
+        if (target == selectedIndex) return
+        if (blueprint.navStyle.equals("SINGLE_SCREEN", ignoreCase = true)) {
+            if (target == 0) {
+                backStack.clear()
+                backStack.add(0)
+            } else {
+                backStack.add(target)
             }
+        } else {
+            backStack.clear()
+            backStack.add(target)
         }
+    }
 
-        fun navigateToType(type: ScreenType) {
-            val target = screens.firstOrNull { it.type == type } ?: return
-            navigateToRoute(target.route)
+    fun navigateByQuickAction(targetType: ScreenType) {
+        val matchIdx = when (targetType) {
+            ScreenType.SETTINGS -> entries.indexOfFirst { it.tab.isSettings }
+            ScreenType.NOTES_LIST -> entries.indexOfFirst { it.isExtraSlot || it.mode == "NOTES" }
+            ScreenType.GALLERY_CARDS -> entries.indexOfFirst { it.mode in setOf("FAVORITES", "GALLERY", "QUOTES") }
+            ScreenType.WEBVIEW -> entries.indexOfFirst { it.mode == "WEBVIEW" }
+            ScreenType.DASHBOARD -> 0
         }
+        if (matchIdx >= 0) selectTab(matchIdx)
+    }
 
-        Scaffold(
-            topBar = {
-                Column {
-                    val isBrandHome = currentScreen.route == screens.first().route
-                    AppTopBar(
-                        title = if (isBrandHome) {
-                            "{{APP_NAME}}"
-                        } else {
-                            currentScreen.title
-                        },
-                        isBrandHome = isBrandHome
+    BackHandler(enabled = canGoBack) {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        key(profileState.switchVersion) {
+            AdaptiveNavigationScaffold(
+                tabs = entries.map { it.tab },
+                selectedIndex = selectedIndex,
+                onSelectIndex = ::selectTab,
+                appName = "{{APP_NAME}}",
+                isOnline = isOnline,
+                snackbarHostState = snackbarHostState,
+                canNavigateBack = canGoBack && blueprint.navStyle.equals("SINGLE_SCREEN", ignoreCase = true),
+                onBack = {
+                    if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                },
+                onTitleLongClick = { showOwnerStudio = true },
+                onOpenSearch = { showCommandSearch = true },
+                unreadNotificationsCount = unreadNotificationsCount,
+                onOpenNotifications = { showNotificationInbox = true }
+            ) { tabIdx, contentModifier ->
+                val entry = entries.getOrNull(tabIdx) ?: entries.first()
+                when {
+                    entry.legacyCustomScreen != null -> RenderLegacyScreen(
+                        screen = entry.legacyCustomScreen,
+                        onQuickAction = ::navigateByQuickAction,
+                        onOpenOwnerStudio = { showOwnerStudio = true },
+                        onOpenNotifications = { showNotificationInbox = true },
+                        snackbarHostState = snackbarHostState,
+                        modifier = contentModifier
                     )
-                    OfflineBanner(isOnline = isOnline)
-                }
-            },
-            bottomBar = {
-                NavigationBar {
-                    screens.forEach { screen ->
-                        val selected = currentDestination?.hierarchy?.any {
-                            it.route == screen.route
-                        } == true
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { navigateToRoute(screen.route) },
-                            icon = {
-                                Icon(
-                                    imageVector = screen.icon,
-                                    contentDescription = screen.title
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = screen.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-        ) { innerPadding ->
-            NavHost(
-                navController = navController,
-                startDestination = screens.first().route,
-                modifier = Modifier.padding(innerPadding)
-            ) {
-                screens.forEach { screen ->
-                    composable(screen.route) {
-                        when {
-                            !hasCustomScreens && screen.route == "home" -> RenderAppModeHome(
-                                appMode = appMode,
-                                onQuickAction = { targetType -> navigateToType(targetType) }
-                            )
-                            !hasCustomScreens && screen.route == "extra" -> RenderAppModeExtra(
-                                appMode = appMode
-                            )
-                            else -> RenderScreen(
-                                screen = screen,
-                                onQuickAction = { targetType -> navigateToType(targetType) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        val primaryScreen = screens.first()
-        var showSettings by remember { mutableStateOf(false) }
-        var showNotes by remember { mutableStateOf(false) }
-        val inSubScreen = showSettings || showNotes
-
-        BackHandler(enabled = inSubScreen) {
-            showSettings = false
-            showNotes = false
-        }
-
-        val handleQuickAction: (ScreenType) -> Unit = { targetType ->
-            when (targetType) {
-                ScreenType.SETTINGS -> {
-                    showNotes = false
-                    showSettings = true
-                }
-                ScreenType.NOTES_LIST -> {
-                    showSettings = false
-                    showNotes = true
-                }
-                else -> Unit
-            }
-        }
-
-        Scaffold(
-            topBar = {
-                Column {
-                    AppTopBar(
-                        title = when {
-                            showSettings -> settingsConfig.title
-                            showNotes -> AppFeatureConfig.resolveExtraTabLabel("Notes")
-                            else -> "{{APP_NAME}}"
-                        },
-                        isBrandHome = !inSubScreen,
-                        navigationIcon = {
-                            if (inSubScreen) {
-                                IconButton(
-                                    onClick = {
-                                        showSettings = false
-                                        showNotes = false
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                        contentDescription = "Back"
-                                    )
-                                }
-                            }
-                        },
-                        actions = {
-                            if (!inSubScreen && primaryScreen.type != ScreenType.SETTINGS) {
-                                IconButton(onClick = { showSettings = true }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = settingsConfig.title
-                                    )
-                                }
-                            }
-                        }
+                    entry.isExtraSlot -> RenderExtraSlot(
+                        appMode = appMode,
+                        dataUrl = entry.dataUrl,
+                        modifier = contentModifier
                     )
-                    OfflineBanner(isOnline = isOnline)
+                    else -> RenderModeByName(
+                        mode = entry.mode,
+                        url = entry.url.ifBlank { APP_URL },
+                        dataUrl = entry.dataUrl.ifBlank { APP_DATA_URL },
+                        onQuickAction = ::navigateByQuickAction,
+                        onOpenOwnerStudio = { showOwnerStudio = true },
+                        onOpenNotifications = { showNotificationInbox = true },
+                        snackbarHostState = snackbarHostState,
+                        modifier = contentModifier
+                    )
                 }
             }
-        ) { innerPadding ->
-            when {
-                showSettings -> SettingsScreen(
-                    enableUpdater = ENABLE_UPDATER,
-                    modifier = Modifier.padding(innerPadding)
-                )
-                showNotes -> NotesListScreen(
-                    modifier = Modifier.padding(innerPadding)
-                )
-                !hasCustomScreens && primaryScreen.route == "home" -> RenderAppModeHome(
-                    appMode = appMode,
-                    onQuickAction = handleQuickAction,
-                    modifier = Modifier.padding(innerPadding)
-                )
-                else -> RenderScreen(
-                    screen = primaryScreen,
-                    onQuickAction = handleQuickAction,
-                    modifier = Modifier.padding(innerPadding)
-                )
-            }
         }
+
+        QuickAssistFab(
+            onOpenSearch = { showCommandSearch = true },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(
+                    end = 16.dp,
+                    bottom = if (blueprint.navStyle.equals("FLOATING_PILL", ignoreCase = true)) 92.dp else 80.dp
+                )
+        )
+    }
+
+    if (showCommandSearch) {
+        GlobalCommandSearchDialog(
+            tabs = entries.map { it.tab },
+            onSelectTabIndex = ::selectTab,
+            onOpenOwnerStudio = { showOwnerStudio = true },
+            onDismiss = { showCommandSearch = false }
+        )
+    }
+
+    if (showNotificationInbox) {
+        NotificationInboxSheet(
+            onDismiss = { showNotificationInbox = false }
+        )
     }
 }
 
 @Composable
-private fun RenderAppModeHome(
-    appMode: String,
+private fun RenderModeByName(
+    mode: String,
+    url: String,
+    dataUrl: String,
     onQuickAction: (ScreenType) -> Unit,
+    onOpenOwnerStudio: () -> Unit,
+    onOpenNotifications: (() -> Unit)? = null,
+    snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier
 ) {
-    when (appMode) {
-        "WEBVIEW" -> WebViewMode(url = APP_URL, modifier = modifier)
-        "QUOTES" -> QuotesMode(dataUrl = APP_DATA_URL, showFavoritesOnly = false, modifier = modifier)
-        "QUIZ" -> QuizMode(dataUrl = APP_DATA_URL, showStatsTab = false, modifier = modifier)
-        "GALLERY" -> GalleryMode(dataUrl = APP_DATA_URL, showFavoritesOnly = false, modifier = modifier)
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+    when (mode.uppercase(Locale.ROOT)) {
+        "WEBVIEW" -> WebViewMode(
+            url = APP_URL,
+            urlOverride = if (url != APP_URL) url else "",
+            modifier = modifier
+        )
+        "QUOTES" -> QuotesMode(dataUrl = dataUrl, showFavoritesOnly = false, modifier = modifier)
+        "FAVORITES" -> QuotesMode(dataUrl = dataUrl, showFavoritesOnly = true, modifier = modifier)
+        "QUIZ" -> QuizMode(dataUrl = dataUrl, showStatsTab = false, modifier = modifier)
+        "STATS" -> QuizMode(dataUrl = dataUrl, showStatsTab = true, modifier = modifier)
+        "GALLERY" -> GalleryMode(dataUrl = dataUrl, showFavoritesOnly = false, modifier = modifier)
         "PDF_READER" -> PdfReaderMode(modifier = modifier)
-        "VIDEO_PLAYER" -> VideoPlayerMode(dataUrl = APP_DATA_URL, modifier = modifier)
-        "AUDIO_PLAYER" -> AudioPlayerMode(dataUrl = APP_DATA_URL, modifier = modifier)
+        "VIDEO_PLAYER" -> VideoPlayerMode(dataUrl = dataUrl, modifier = modifier)
+        "AUDIO_PLAYER" -> AudioPlayerMode(dataUrl = dataUrl, modifier = modifier)
         "DOCUMENT_SCANNER" -> DocumentScannerMode(modifier = modifier)
         "EXPENSE_TRACKER" -> ExpenseTrackerMode(showHistoryOnly = false, modifier = modifier)
+        "HISTORY" -> ExpenseTrackerMode(showHistoryOnly = true, modifier = modifier)
         "QR_SCANNER" -> QrToolsMode(showHistoryOnly = false, modifier = modifier)
         "CALCULATOR_SUITE" -> CalculatorSuiteMode(modifier = modifier)
         "PASSWORD_VAULT" -> PasswordVaultMode(modifier = modifier)
-        "NEWS_BLOG" -> NewsBlogMode(dataUrl = APP_DATA_URL, showBookmarksOnly = false, modifier = modifier)
-        "FLASHCARDS_STUDY" -> FlashcardsMode(dataUrl = APP_DATA_URL, modifier = modifier)
+        "NEWS_BLOG" -> NewsBlogMode(dataUrl = dataUrl, showBookmarksOnly = false, modifier = modifier)
+        "BOOKMARKS" -> NewsBlogMode(dataUrl = dataUrl, showBookmarksOnly = true, modifier = modifier)
+        "FLASHCARDS_STUDY" -> FlashcardsMode(dataUrl = dataUrl, modifier = modifier)
         "ISLAMIC_TOOLKIT" -> IslamicToolkitMode(modifier = modifier)
         "RECIPE_BOOK" -> RecipeBookMode(modifier = modifier)
         "HABIT_FITNESS" -> HabitFitnessMode(modifier = modifier)
         "EVENT_COUNTDOWN" -> EventCountdownMode(modifier = modifier)
         "CATALOG_STORE" -> CatalogStoreMode(
-            dataUrl = APP_DATA_URL,
+            dataUrl = dataUrl,
             whatsappNumber = WHATSAPP_NUMBER,
             showCartOnly = false,
             modifier = modifier
         )
-        else -> DashboardMode(onQuickAction = onQuickAction, modifier = modifier)
+        "CART" -> CatalogStoreMode(
+            dataUrl = dataUrl,
+            whatsappNumber = WHATSAPP_NUMBER,
+            showCartOnly = true,
+            modifier = modifier
+        )
+        "NOTES" -> NotesListScreen(modifier = modifier)
+        "SETTINGS" -> SettingsScreen(
+            enableUpdater = ENABLE_UPDATER,
+            onOpenOwnerStudio = onOpenOwnerStudio,
+            onOpenNotifications = onOpenNotifications,
+            modifier = modifier
+        )
+        else -> {
+            val _ignore = blueprint // ensures live recomposition on blueprint updates
+            DashboardMode(
+                onQuickAction = onQuickAction,
+                snackbarHostState = snackbarHostState,
+                modifier = modifier
+            )
+        }
     }
 }
 
 @Composable
-private fun RenderAppModeExtra(
+private fun RenderExtraSlot(
     appMode: String,
+    dataUrl: String,
     modifier: Modifier = Modifier
 ) {
     when (appMode) {
-        "QUOTES" -> QuotesMode(dataUrl = APP_DATA_URL, showFavoritesOnly = true, modifier = modifier)
-        "GALLERY" -> GalleryMode(dataUrl = APP_DATA_URL, showFavoritesOnly = true, modifier = modifier)
-        "QUIZ" -> QuizMode(dataUrl = APP_DATA_URL, showStatsTab = true, modifier = modifier)
+        "QUOTES" -> QuotesMode(dataUrl = dataUrl, showFavoritesOnly = true, modifier = modifier)
+        "GALLERY" -> GalleryMode(dataUrl = dataUrl, showFavoritesOnly = true, modifier = modifier)
+        "QUIZ" -> QuizMode(dataUrl = dataUrl, showStatsTab = true, modifier = modifier)
         "EXPENSE_TRACKER" -> ExpenseTrackerMode(showHistoryOnly = true, modifier = modifier)
         "QR_SCANNER" -> QrToolsMode(showHistoryOnly = true, modifier = modifier)
-        "NEWS_BLOG" -> NewsBlogMode(dataUrl = APP_DATA_URL, showBookmarksOnly = true, modifier = modifier)
+        "NEWS_BLOG" -> NewsBlogMode(dataUrl = dataUrl, showBookmarksOnly = true, modifier = modifier)
         "CATALOG_STORE" -> CatalogStoreMode(
-            dataUrl = APP_DATA_URL,
+            dataUrl = dataUrl,
             whatsappNumber = WHATSAPP_NUMBER,
             showCartOnly = true,
             modifier = modifier
@@ -437,11 +484,15 @@ private fun RenderAppModeExtra(
 }
 
 @Composable
-private fun RenderScreen(
+private fun RenderLegacyScreen(
     screen: AppScreenConfig,
     onQuickAction: (ScreenType) -> Unit,
+    onOpenOwnerStudio: () -> Unit,
+    onOpenNotifications: (() -> Unit)? = null,
+    snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier
 ) {
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
     when (screen.type) {
         ScreenType.DASHBOARD -> DashboardScreen(
             title = if (screen.route == "home") "{{APP_NAME}}" else screen.title,
@@ -452,9 +503,10 @@ private fun RenderScreen(
         ScreenType.WEBVIEW -> SmartWebView(
             url = screen.url.ifBlank { APP_URL },
             modifier = modifier,
-            showControls = AppFeatureConfig.SHOW_WEB_CONTROLS,
-            enableAdBlocker = AppFeatureConfig.ENABLE_AD_BLOCKER,
-            enablePullRefresh = AppFeatureConfig.ENABLE_PULL_REFRESH
+            showControls = blueprint.showWebControls,
+            enableAdBlocker = blueprint.enableAdBlocker,
+            enablePullRefresh = blueprint.enablePullRefresh,
+            enableDesktopMode = blueprint.enableDesktopMode
         )
         ScreenType.NOTES_LIST -> NotesListScreen(
             storageKey = screen.storageKey.ifBlank { "default_notes" },
@@ -463,6 +515,8 @@ private fun RenderScreen(
         ScreenType.GALLERY_CARDS -> GalleryCardsScreen(modifier = modifier)
         ScreenType.SETTINGS -> SettingsScreen(
             enableUpdater = ENABLE_UPDATER,
+            onOpenOwnerStudio = onOpenOwnerStudio,
+            onOpenNotifications = onOpenNotifications,
             modifier = modifier
         )
     }
@@ -470,9 +524,72 @@ private fun RenderScreen(
 
 @Composable
 fun HomeScreen(modifier: Modifier = Modifier) {
-    RenderAppModeHome(
-        appMode = resolvedAppMode(),
+    RenderModeByName(
+        mode = resolvedAppMode(),
+        url = APP_URL,
+        dataUrl = APP_DATA_URL,
         onQuickAction = {},
+        onOpenOwnerStudio = {},
+        snackbarHostState = remember { SnackbarHostState() },
         modifier = modifier
     )
+}
+
+private fun resolveTabIcon(iconName: String, mode: String): ImageVector {
+    val key = iconName.trim().lowercase(Locale.ROOT)
+    return when (key) {
+        "home" -> Icons.Rounded.Home
+        "dashboard" -> Icons.Rounded.Dashboard
+        "explore", "browse" -> Icons.Rounded.Explore
+        "web", "webview", "browser" -> Icons.Rounded.Web
+        "quote", "quotes" -> Icons.Rounded.FormatQuote
+        "quiz" -> Icons.Rounded.Quiz
+        "gallery", "images", "photos" -> Icons.Rounded.Image
+        "pdf", "document", "book" -> Icons.Rounded.PictureAsPdf
+        "video", "videos" -> Icons.Rounded.VideoLibrary
+        "audio", "music", "podcast" -> Icons.Rounded.MusicNote
+        "scanner", "scan" -> Icons.Rounded.DocumentScanner
+        "expense", "wallet", "budget" -> Icons.Rounded.AccountBalanceWallet
+        "qr" -> Icons.Rounded.QrCode2
+        "calculator", "calc" -> Icons.Rounded.Calculate
+        "vault", "lock", "password" -> Icons.Rounded.Lock
+        "news", "blog", "articles" -> Icons.Rounded.Newspaper
+        "flashcards", "study", "cards" -> Icons.Rounded.Style
+        "islamic", "tasbeeh", "qibla" -> Icons.Rounded.Mosque
+        "recipe", "food", "cooking" -> Icons.Rounded.Restaurant
+        "fitness", "habit", "workout" -> Icons.Rounded.FitnessCenter
+        "calendar", "countdown", "event" -> Icons.Rounded.CalendarMonth
+        "store", "shop", "catalog" -> Icons.Rounded.Storefront
+        "cart" -> Icons.Rounded.ShoppingCart
+        "favorite", "favorites", "heart" -> Icons.Rounded.Favorite
+        "bookmark", "bookmarks" -> Icons.Rounded.Bookmark
+        "history" -> Icons.Rounded.History
+        "stats", "trophy" -> Icons.Rounded.EmojiEvents
+        "notes", "checklist", "tasks" -> Icons.Rounded.Checklist
+        "settings", "gear" -> Icons.Rounded.Settings
+        else -> when (mode) {
+            "WEBVIEW" -> Icons.Rounded.Web
+            "QUOTES" -> Icons.Rounded.FormatQuote
+            "QUIZ" -> Icons.Rounded.Quiz
+            "GALLERY" -> Icons.Rounded.Image
+            "PDF_READER" -> Icons.Rounded.PictureAsPdf
+            "VIDEO_PLAYER" -> Icons.Rounded.VideoLibrary
+            "AUDIO_PLAYER" -> Icons.Rounded.MusicNote
+            "DOCUMENT_SCANNER" -> Icons.Rounded.DocumentScanner
+            "EXPENSE_TRACKER" -> Icons.Rounded.AccountBalanceWallet
+            "QR_SCANNER" -> Icons.Rounded.QrCode2
+            "CALCULATOR_SUITE" -> Icons.Rounded.Calculate
+            "PASSWORD_VAULT" -> Icons.Rounded.Lock
+            "NEWS_BLOG" -> Icons.Rounded.Newspaper
+            "FLASHCARDS_STUDY" -> Icons.Rounded.AutoStories
+            "ISLAMIC_TOOLKIT" -> Icons.Rounded.Mosque
+            "RECIPE_BOOK" -> Icons.Rounded.Restaurant
+            "HABIT_FITNESS" -> Icons.Rounded.FitnessCenter
+            "EVENT_COUNTDOWN" -> Icons.Rounded.CalendarMonth
+            "CATALOG_STORE" -> Icons.Rounded.Storefront
+            "SETTINGS" -> Icons.Rounded.Settings
+            "NOTES" -> Icons.Rounded.LibraryBooks
+            else -> Icons.Rounded.Home
+        }
+    }
 }

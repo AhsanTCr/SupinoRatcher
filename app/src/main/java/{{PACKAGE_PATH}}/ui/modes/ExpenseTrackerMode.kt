@@ -1,58 +1,83 @@
 package {{PACKAGE_NAME}}.ui.modes
 
 import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
-import {{PACKAGE_NAME}}.utils.AppFeatureConfig
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.AutomationEngine
+import {{PACKAGE_NAME}}.engine.InsightsTracker
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
+import {{PACKAGE_NAME}}.ui.components.BespokeEmptyState
 import {{PACKAGE_NAME}}.utils.LocalStore
+import {{PACKAGE_NAME}}.utils.shareFileViaProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,6 +85,14 @@ import java.util.UUID
 
 private const val KEY_EXPENSES = "expense_tracker_entries"
 private val EXPENSE_CATEGORIES = listOf("Food", "Travel", "Bills", "Shopping", "Salary", "Other")
+private val CHART_PALETTE = listOf(
+    Color(0xFF5C6BC0),
+    Color(0xFF26A69A),
+    Color(0xFFEF5350),
+    Color(0xFFFFA726),
+    Color(0xFFAB47BC),
+    Color(0xFF42A5F5)
+)
 
 data class ExpenseEntry(
     val id: String,
@@ -71,9 +104,12 @@ data class ExpenseEntry(
 )
 
 /**
- * Mode 9: EXPENSE_TRACKER
- * Daily Budget & Hisab-Kitab manager with Total Balance, Income/Expense summaries,
- * category filter chips, Add/Delete dialog, and local JSON persistence.
+ * Mode 9: EXPENSE_TRACKER (V4.0)
+ * Daily Budget & Hisab-Kitab manager with live AppBlueprint currency & toggles.
+ * Extras:
+ * - `budget_monthly_limit`: Int (shows warning-red progress bar when exceeded)
+ * - `budget_chart_style`: "BAR_BREAKDOWN" | "DONUT_RING" | "SUMMARY_ONLY"
+ * - `budget_allow_csv_export`: Boolean (exports CSV via FileProvider)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,6 +118,23 @@ fun ExpenseTrackerMode(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
+
+    val monthlyLimit = remember(blueprint.modeExtrasJson) {
+        blueprint.extraInt("budget_monthly_limit", 0).coerceAtLeast(0)
+    }
+    val chartStyle = remember(blueprint.modeExtrasJson) {
+        when (blueprint.extraString("budget_chart_style", "BAR_BREAKDOWN").uppercase(Locale.ROOT)) {
+            "DONUT_RING" -> "DONUT_RING"
+            "SUMMARY_ONLY" -> "SUMMARY_ONLY"
+            else -> "BAR_BREAKDOWN"
+        }
+    }
+    val allowCsvExport = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("budget_allow_csv_export", true)
+    }
+
     var entries by remember { mutableStateOf(loadExpenses(context)) }
     var selectedCategory by remember { mutableStateOf("All") }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -89,10 +142,42 @@ fun ExpenseTrackerMode(
     val totalIncome = remember(entries) { entries.filter { it.isIncome }.sumOf { it.amount } }
     val totalExpense = remember(entries) { entries.filterNot { it.isIncome }.sumOf { it.amount } }
     val balance = totalIncome - totalExpense
+    val budgetStatus = remember(totalExpense, blueprint.modeExtrasJson) {
+        AutomationEngine.evaluateBudgetStatus(
+            context = context,
+            blueprint = blueprint,
+            totalExpense = totalExpense,
+            pushNotificationIfTriggered = false
+        )
+    }
 
-    val visibleEntries = remember(entries, selectedCategory) {
-        if (selectedCategory == "All") entries
-        else entries.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+    LaunchedEffect(totalExpense, blueprint.modeExtrasJson) {
+        AutomationEngine.evaluateBudgetStatus(
+            context = context,
+            blueprint = blueprint,
+            totalExpense = totalExpense,
+            pushNotificationIfTriggered = true
+        )
+    }
+
+    val expenseByCategory = remember(entries) {
+        entries.filterNot { it.isIncome }
+            .groupBy { it.category }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+            .entries
+            .sortedByDescending { it.value }
+    }
+
+    val visibleEntries = remember(entries, selectedCategory, blueprint.showCategoryChips) {
+        val cat = if (blueprint.showCategoryChips) selectedCategory else "All"
+        if (cat == "All") entries
+        else entries.filter { it.category.equals(cat, ignoreCase = true) }
+    }
+
+    fun formatMoney(value: Double): String {
+        val sym = blueprint.currencySymbol.ifBlank { "Rs" }
+        return if (value % 1.0 == 0.0) "$sym ${value.toLong()}"
+        else "$sym ${String.format(Locale.getDefault(), "%.2f", value)}"
     }
 
     fun updateEntries(updated: List<ExpenseEntry>) {
@@ -103,7 +188,7 @@ fun ExpenseTrackerMode(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         floatingActionButton = {
-            if (!showHistoryOnly && AppFeatureConfig.ALLOW_USER_ADD_ITEMS) {
+            if (!showHistoryOnly && blueprint.showFabAddButton && blueprint.allowUserAddItems) {
                 FloatingActionButton(onClick = { showAddDialog = true }) {
                     Icon(Icons.Rounded.Add, contentDescription = "Add transaction")
                 }
@@ -119,26 +204,51 @@ fun ExpenseTrackerMode(
         ) {
             if (!showHistoryOnly) {
                 // Balance hero card
-                ThemedSurfaceCard(
+                AdaptiveCard(
                     modifier = Modifier.fillMaxWidth(),
                     containerColor = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Total Balance",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                        )
-                        Text(
-                            text = formatMoney(balance),
-                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Total Balance",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    text = formatMoney(balance),
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            if (allowCsvExport && entries.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val csvFile = exportExpensesCsv(context, entries)
+                                            if (csvFile != null) {
+                                                InsightsTracker.recordShare()
+                                                context.shareFileViaProvider(csvFile, "text/csv", "Export Expenses CSV")
+                                            } else {
+                                                Toast.makeText(context, "Could not export CSV.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp).padding(end = 4.dp))
+                                    Text(text = "CSV")
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -158,47 +268,194 @@ fun ExpenseTrackerMode(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+
+                        if (monthlyLimit > 0) {
+                            val ratio = (totalExpense / monthlyLimit.toDouble()).toFloat()
+                            val exceeded = totalExpense > monthlyLimit
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (exceeded) "Budget Exceeded!" else "Monthly Budget",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (exceeded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "${formatMoney(totalExpense)} / ${formatMoney(monthlyLimit.toDouble())}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (exceeded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { ratio.coerceIn(0f, 1f) },
+                                    color = if (exceeded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (budgetStatus != null && budgetStatus.isWarning) {
+                    AdaptiveCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        containerColor = if (budgetStatus.isExceeded) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            Color(0xFFFFF3E0)
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = if (budgetStatus.isExceeded) MaterialTheme.colorScheme.error else Color(0xFFEF6C00),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = budgetStatus.message,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (budgetStatus.isExceeded) MaterialTheme.colorScheme.onErrorContainer else Color(0xFFE65100),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                // Optional spending breakdown chart
+                if (expenseByCategory.isNotEmpty() && chartStyle != "SUMMARY_ONLY") {
+                    AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Spending Breakdown",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            if (chartStyle == "DONUT_RING") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(104.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val stroke = Stroke(width = 22f, cap = StrokeCap.Butt)
+                                            var startAngle = -90f
+                                            expenseByCategory.forEachIndexed { idx, (_, amount) ->
+                                                val sweep = ((amount / totalExpense.coerceAtLeast(1.0)) * 360.0).toFloat()
+                                                drawArc(
+                                                    color = CHART_PALETTE[idx % CHART_PALETTE.size],
+                                                    startAngle = startAngle,
+                                                    sweepAngle = sweep.coerceAtLeast(1f),
+                                                    useCenter = false,
+                                                    style = stroke
+                                                )
+                                                startAngle += sweep
+                                            }
+                                        }
+                                        Text(
+                                            text = "${expenseByCategory.size} cats",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        expenseByCategory.take(5).forEachIndexed { idx, (cat, amount) ->
+                                            val pct = ((amount / totalExpense.coerceAtLeast(1.0)) * 100).toInt()
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(10.dp)
+                                                            .background(CHART_PALETTE[idx % CHART_PALETTE.size], CircleShape)
+                                                    )
+                                                    Text(text = cat, style = MaterialTheme.typography.labelMedium)
+                                                }
+                                                Text(text = "$pct%", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                expenseByCategory.take(5).forEachIndexed { idx, (cat, amount) ->
+                                    val frac = (amount / totalExpense.coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f)
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(text = cat, style = MaterialTheme.typography.labelMedium)
+                                            Text(
+                                                text = "${formatMoney(amount)} (${(frac * 100).toInt()}%)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { frac },
+                                            color = CHART_PALETTE[idx % CHART_PALETTE.size],
+                                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(CircleShape)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Category chips
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                (listOf("All") + EXPENSE_CATEGORIES).forEach { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
-                        label = { Text(text = cat) }
-                    )
+            if (blueprint.showCategoryChips) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    (listOf("All") + EXPENSE_CATEGORIES).forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(text = cat) }
+                        )
+                    }
                 }
             }
 
             if (visibleEntries.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "No transactions yet",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = if (AppFeatureConfig.ALLOW_USER_ADD_ITEMS) {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    BespokeEmptyState(
+                        icon = Icons.Rounded.AccountBalanceWallet,
+                        titleOverride = "No Transactions Yet",
+                        subtitleOverride = if (blueprint.showFabAddButton && blueprint.allowUserAddItems) {
                             "Tap + to record income or expenses."
                         } else {
                             "No recorded transactions to display."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
+                        }
                     )
                 }
             } else {
@@ -213,13 +470,9 @@ fun ExpenseTrackerMode(
                         val dateText = remember(entry.timestamp) {
                             SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(entry.timestamp))
                         }
-                        ThemedSurfaceCard(
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -311,7 +564,7 @@ fun ExpenseTrackerMode(
                     OutlinedTextField(
                         value = amountStr,
                         onValueChange = { amountStr = it; error = null },
-                        label = { Text(text = "Amount") },
+                        label = { Text(text = "Amount (${blueprint.currencySymbol})") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth()
@@ -362,6 +615,7 @@ fun ExpenseTrackerMode(
                             isIncome = isIncome
                         )
                         updateEntries(listOf(newEntry) + entries)
+                        InsightsTracker.recordItemClick("ExpenseTracker")
                         showAddDialog = false
                     }
                 ) {
@@ -399,7 +653,23 @@ private fun SummaryPill(
     }
 }
 
-private fun formatMoney(value: Double): String = AppFeatureConfig.formatCurrency(value)
+private suspend fun exportExpensesCsv(context: Context, entries: List<ExpenseEntry>): File? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val file = File(context.cacheDir, "expenses_export.csv")
+            val df = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+            val csv = buildString {
+                appendLine("Date,Type,Category,Title,Amount")
+                entries.forEach { e ->
+                    val safeTitle = e.title.replace("\"", "\"\"")
+                    val type = if (e.isIncome) "Income" else "Expense"
+                    appendLine("${df.format(Date(e.timestamp))},$type,${e.category},\"$safeTitle\",${e.amount}")
+                }
+            }
+            file.writeText(csv)
+            file
+        }.getOrNull()
+    }
 
 private fun loadExpenses(context: Context): List<ExpenseEntry> {
     val array = LocalStore.getJsonArray(context, KEY_EXPENSES)

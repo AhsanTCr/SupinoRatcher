@@ -2,6 +2,7 @@ package {{PACKAGE_NAME}}.ui.modes
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.QrCode2
@@ -36,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,9 +54,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import {{PACKAGE_NAME}}.ui.components.ThemedSurfaceCard
+import {{PACKAGE_NAME}}.engine.AppBlueprint
+import {{PACKAGE_NAME}}.engine.InsightsTracker
+import {{PACKAGE_NAME}}.ui.components.AdaptiveCard
+import {{PACKAGE_NAME}}.ui.components.BespokeEmptyState
 import {{PACKAGE_NAME}}.utils.LocalStore
 import {{PACKAGE_NAME}}.utils.QrEncoder
+import {{PACKAGE_NAME}}.utils.copyToClipboard
 import {{PACKAGE_NAME}}.utils.openExternalUriSafely
 import {{PACKAGE_NAME}}.utils.saveBitmapToPictures
 import {{PACKAGE_NAME}}.utils.shareFileViaProvider
@@ -63,6 +71,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.UUID
 
 private const val KEY_QR_HISTORY = "qr_tools_history"
@@ -74,11 +83,27 @@ data class QrHistoryEntry(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+private data class QrPalettePreset(
+    val label: String,
+    val fgHex: String,
+    val bgHex: String
+)
+
+private val QR_PRESETS = listOf(
+    QrPalettePreset("Classic", "#000000", "#FFFFFF"),
+    QrPalettePreset("Ocean", "#0D47A1", "#F5F9FF"),
+    QrPalettePreset("Emerald", "#1B5E20", "#F3FBF4"),
+    QrPalettePreset("Crimson", "#B71C1C", "#FFF6F6")
+)
+
 /**
- * Mode 10: QR_SCANNER
- * Pure-Kotlin scannable QR Code Generator rendered directly on Compose Canvas,
- * supporting Text, URL, Phone, and Wi-Fi payloads, PNG export, FileProvider share,
- * history persistence, and external scanner launcher.
+ * Mode 10: QR_SCANNER (V4.0)
+ * Pure-Kotlin scannable QR Code Generator rendered directly on Compose Canvas.
+ * Extras:
+ * - `qr_dot_style`: "SQUARE_CLASSIC" | "ROUNDED_DOTS"
+ * - `qr_fg_color`: Hex color string (default "#000000")
+ * - `qr_bg_color`: Hex color string (default "#FFFFFF")
+ * - `qr_auto_copy`: Boolean (auto-copies generated payload to clipboard)
  */
 @Composable
 fun QrToolsMode(
@@ -87,8 +112,32 @@ fun QrToolsMode(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var history by remember { mutableStateOf(loadQrHistory(context)) }
+    val blueprint by AppBlueprint.stateFlow.collectAsState()
 
+    val defaultRoundedDots = remember(blueprint.modeExtrasJson) {
+        blueprint.extraString("qr_dot_style", "SQUARE_CLASSIC")
+            .uppercase(Locale.ROOT) == "ROUNDED_DOTS"
+    }
+    val defaultFgHex = remember(blueprint.modeExtrasJson) {
+        blueprint.extraString("qr_fg_color", "#000000")
+    }
+    val defaultBgHex = remember(blueprint.modeExtrasJson) {
+        blueprint.extraString("qr_bg_color", "#FFFFFF")
+    }
+    val autoCopy = remember(blueprint.modeExtrasJson) {
+        blueprint.extraBool("qr_auto_copy", false)
+    }
+
+    var roundedDots by remember(defaultRoundedDots) { mutableStateOf(defaultRoundedDots) }
+    var fgHex by remember(defaultFgHex) { mutableStateOf(defaultFgHex) }
+    var bgHex by remember(defaultBgHex) { mutableStateOf(defaultBgHex) }
+
+    val fgAndroidColor = remember(fgHex) { parseSafeAndroidColor(fgHex, AndroidColor.BLACK) }
+    val bgAndroidColor = remember(bgHex) { parseSafeAndroidColor(bgHex, AndroidColor.WHITE) }
+    val fgComposeColor = remember(fgAndroidColor) { Color(fgAndroidColor) }
+    val bgComposeColor = remember(bgAndroidColor) { Color(bgAndroidColor) }
+
+    var history by remember { mutableStateOf(loadQrHistory(context)) }
     var inputType by remember { mutableStateOf("Text") }
     var primaryInput by remember { mutableStateOf("https://example.com") }
     var wifiPassword by remember { mutableStateOf("") }
@@ -105,23 +154,16 @@ fun QrToolsMode(
 
     if (showHistoryOnly) {
         if (history.isEmpty()) {
-            Column(
+            Box(
                 modifier = modifier
                     .fillMaxSize()
                     .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.QrCode2,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(44.dp)
-                )
-                Text(
-                    text = "No QR history yet",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = 8.dp)
+                BespokeEmptyState(
+                    icon = Icons.Rounded.QrCode2,
+                    titleOverride = "No QR History Yet",
+                    subtitleOverride = "Generated QR codes are automatically saved here for quick sharing."
                 )
             }
         } else {
@@ -133,13 +175,9 @@ fun QrToolsMode(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(history, key = { it.id }) { entry ->
-                    ThemedSurfaceCard(
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -157,16 +195,31 @@ fun QrToolsMode(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        val matrix = QrEncoder.encode(entry.content) ?: return@launch
-                                        val bmp = QrEncoder.renderBitmap(matrix)
-                                        shareQrBitmap(context, bmp)
-                                    }
+                            if (blueprint.showCopyButton) {
+                                IconButton(
+                                    onClick = { context.copyToClipboard("QR Content", entry.content) }
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy")
                                 }
-                            ) {
-                                Icon(Icons.Rounded.Share, contentDescription = "Share QR")
+                            }
+                            if (blueprint.showShareButton) {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val matrix = QrEncoder.encode(entry.content) ?: return@launch
+                                            val bmp = QrEncoder.renderBitmap(
+                                                matrix = matrix,
+                                                foregroundColor = fgAndroidColor,
+                                                backgroundColor = bgAndroidColor,
+                                                roundedDots = roundedDots
+                                            )
+                                            InsightsTracker.recordShare()
+                                            shareQrBitmap(context, bmp)
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = "Share QR")
+                                }
                             }
                             IconButton(
                                 onClick = { updateHistory(history.filterNot { it.id == entry.id }) }
@@ -240,6 +293,44 @@ fun QrToolsMode(
             )
         }
 
+        // Live Style & Color Presets
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = !roundedDots,
+                onClick = { roundedDots = false },
+                label = { Text("Square") }
+            )
+            FilterChip(
+                selected = roundedDots,
+                onClick = { roundedDots = true },
+                label = { Text("Rounded") }
+            )
+            QR_PRESETS.forEach { preset ->
+                val active = fgHex.equals(preset.fgHex, ignoreCase = true)
+                FilterChip(
+                    selected = active,
+                    onClick = {
+                        fgHex = preset.fgHex
+                        bgHex = preset.bgHex
+                    },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .background(Color(parseSafeAndroidColor(preset.fgHex, AndroidColor.BLACK)), CircleShape)
+                        )
+                    },
+                    label = { Text(preset.label) }
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -262,6 +353,10 @@ fun QrToolsMode(
                         return@Button
                     }
                     payload = formatted
+                    if (autoCopy) {
+                        context.copyToClipboard("QR Payload", formatted)
+                        Toast.makeText(context, "Copied QR payload!", Toast.LENGTH_SHORT).show()
+                    }
                     updateHistory(
                         listOf(
                             QrHistoryEntry(
@@ -304,14 +399,10 @@ fun QrToolsMode(
             }
         }
 
-        // Pure-Kotlin QR Matrix rendered on Compose Canvas
-        ThemedSurfaceCard(
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        // Pure-Kotlin QR Matrix rendered on Compose Canvas with square finder patterns preserved
+        AdaptiveCard(modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -320,7 +411,7 @@ fun QrToolsMode(
                         modifier = Modifier
                             .fillMaxWidth(0.75f)
                             .aspectRatio(1f)
-                            .background(Color.White, RoundedCornerShape(14.dp))
+                            .background(bgComposeColor, RoundedCornerShape(14.dp))
                             .padding(14.dp)
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -328,9 +419,19 @@ fun QrToolsMode(
                             val cellSize = size.width / count.toFloat()
                             for (row in 0 until count) {
                                 for (col in 0 until count) {
-                                    if (qrMatrix[row][col]) {
+                                    if (!qrMatrix[row][col]) continue
+                                    val isFinder = (row < 7 && col < 7) ||
+                                        (row < 7 && col >= count - 7) ||
+                                        (row >= count - 7 && col < 7)
+                                    if (roundedDots && !isFinder) {
+                                        drawCircle(
+                                            color = fgComposeColor,
+                                            radius = cellSize * 0.44f,
+                                            center = Offset((col + 0.5f) * cellSize, (row + 0.5f) * cellSize)
+                                        )
+                                    } else {
                                         drawRect(
-                                            color = Color.Black,
+                                            color = fgComposeColor,
                                             topLeft = Offset(col * cellSize, row * cellSize),
                                             size = Size(cellSize + 0.5f, cellSize + 0.5f)
                                         )
@@ -340,13 +441,27 @@ fun QrToolsMode(
                         }
                     }
 
-                    Text(
-                        text = payload,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = payload,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (blueprint.showCopyButton) {
+                            IconButton(
+                                onClick = { context.copyToClipboard("QR Payload", payload) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy payload", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -355,7 +470,12 @@ fun QrToolsMode(
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
-                                    val bmp = QrEncoder.renderBitmap(qrMatrix)
+                                    val bmp = QrEncoder.renderBitmap(
+                                        matrix = qrMatrix,
+                                        foregroundColor = fgAndroidColor,
+                                        backgroundColor = bgAndroidColor,
+                                        roundedDots = roundedDots
+                                    )
                                     val saved = saveBitmapToPictures(context, bmp, "qr_code")
                                     Toast.makeText(
                                         context,
@@ -375,23 +495,31 @@ fun QrToolsMode(
                             )
                             Text(text = "Save PNG")
                         }
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    val bmp = QrEncoder.renderBitmap(qrMatrix)
-                                    shareQrBitmap(context, bmp)
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .size(16.dp)
-                            )
-                            Text(text = "Share QR")
+                        if (blueprint.showShareButton) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val bmp = QrEncoder.renderBitmap(
+                                            matrix = qrMatrix,
+                                            foregroundColor = fgAndroidColor,
+                                            backgroundColor = bgAndroidColor,
+                                            roundedDots = roundedDots
+                                        )
+                                        InsightsTracker.recordShare()
+                                        shareQrBitmap(context, bmp)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .size(16.dp)
+                                )
+                                Text(text = "Share QR")
+                            }
                         }
                     }
                 } else {
@@ -404,6 +532,11 @@ fun QrToolsMode(
             }
         }
     }
+}
+
+private fun parseSafeAndroidColor(raw: String, fallback: Int): Int {
+    val clean = raw.trim().let { if (it.startsWith("#")) it else "#$it" }
+    return runCatching { AndroidColor.parseColor(clean) }.getOrDefault(fallback)
 }
 
 private suspend fun shareQrBitmap(context: Context, bitmap: Bitmap) {

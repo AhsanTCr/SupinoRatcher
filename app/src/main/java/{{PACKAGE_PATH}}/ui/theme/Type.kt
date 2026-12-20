@@ -5,6 +5,8 @@ import androidx.compose.ui.text.font.FontFamily
 import {{PACKAGE_NAME}}.utils.AppFeatureConfig
 import {{PACKAGE_NAME}}.utils.FontPersonality
 
+import java.util.Locale
+
 private fun resolveFontFamily(personality: FontPersonality): FontFamily = when (personality) {
     FontPersonality.MODERN_SANS -> FontFamily.SansSerif
     FontPersonality.EDITORIAL_SERIF -> FontFamily.Serif
@@ -12,6 +14,32 @@ private fun resolveFontFamily(personality: FontPersonality): FontFamily = when (
 }
 
 private val BaseTypography = Typography()
+
+fun buildAppTypography(fontStyleName: String): Typography {
+    val family = when (fontStyleName.uppercase(Locale.ROOT)) {
+        "EDITORIAL_SERIF" -> FontFamily.Serif
+        "TECH_MONO" -> FontFamily.Monospace
+        else -> FontFamily.SansSerif
+    }
+    return Typography(
+        displayLarge = BaseTypography.displayLarge.copy(fontFamily = family),
+        displayMedium = BaseTypography.displayMedium.copy(fontFamily = family),
+        displaySmall = BaseTypography.displaySmall.copy(fontFamily = family),
+        headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = family),
+        headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = family),
+        headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = family),
+        titleLarge = BaseTypography.titleLarge.copy(fontFamily = family),
+        titleMedium = BaseTypography.titleMedium.copy(fontFamily = family),
+        titleSmall = BaseTypography.titleSmall.copy(fontFamily = family),
+        bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = family),
+        bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = family),
+        bodySmall = BaseTypography.bodySmall.copy(fontFamily = family),
+        labelLarge = BaseTypography.labelLarge.copy(fontFamily = family),
+        labelMedium = BaseTypography.labelMedium.copy(fontFamily = family),
+        labelSmall = BaseTypography.labelSmall.copy(fontFamily = family)
+    )
+}
+
 private val ActiveFontFamily = resolveFontFamily(AppFeatureConfig.FONT_STYLE)
 
 val AppTypography: Typography = Typography(
